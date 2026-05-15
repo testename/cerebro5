@@ -1,45 +1,82 @@
-# [Project name]
+# aion-claw
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+Agente de IA em Rust que atua como bridge entre uma UI e modelos LLM (Anthropic/OpenAI), com suporte a MCP, LSP, sub-agentes, plan mode e execução paralela de ferramentas.
 
 ## Run & Operate
 
-- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
-- `pnpm run typecheck` — full typecheck across all packages
-- `pnpm run build` — typecheck + build all packages
-- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
-- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+### aion-claw (programa principal)
+- `cd aion-claw && cargo build -p aion-claw-bin` — compilar o binário (debug)
+- `cd aion-claw && cargo build -p aion-claw-bin --release` — compilar otimizado
+- `cd aion-claw && cargo test -p aion-claw-bin` — rodar testes (41 PASS esperados)
+- `cd aion-claw && cargo check -p aion-claw-bin` — checar compilação sem buildar
+- Workflow `aion-claw` — roda `cargo run -p aion-claw-bin` (não inicia automaticamente)
+
+### Node.js / TypeScript (infra do workspace)
+- `pnpm --filter @workspace/api-server run dev` — API server auxiliar (porta 5000)
+- `pnpm run typecheck` — typecheck completo de todos os pacotes TS
+- `pnpm --filter @workspace/api-spec run codegen` — regenerar hooks React Query e schemas Zod
 
 ## Stack
 
+### Rust (aion-claw)
+- Rust 1.88 stable + Cargo workspace
+- Tokio (async runtime), Serde/serde_json, Anyhow, UUID v4, Chrono
+- Linker: clang + mold (hardcoded via `aion-claw/.cargo/config.toml`)
+- Crates principais: `aion-claw-bin`, `runtime`, `api`, `plugins`, `commands`, `tools`, `telemetry`
+
+### Node.js / TypeScript (infra)
 - pnpm workspaces, Node.js 24, TypeScript 5.9
-- API: Express 5
-- DB: PostgreSQL + Drizzle ORM
-- Validation: Zod (`zod/v4`), `drizzle-zod`
-- API codegen: Orval (from OpenAPI spec)
-- Build: esbuild (CJS bundle)
+- API: Express 5 | DB: PostgreSQL + Drizzle ORM
+- Validação: Zod v4 + drizzle-zod | Codegen: Orval (OpenAPI)
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `aion-claw/` — projeto Rust principal (programa do usuário)
+  - `aion-claw/crates/aion-claw-bin/src/` — código fonte do binário
+    - `bridge.rs` — núcleo: loop de agente, tools, permissões, compactação
+    - `protocol.rs` — tipos de protocolo JSON (events/commands)
+    - `mcp_client.rs` — cliente MCP (stdio + HTTP/SSE/Streamable)
+    - `server.rs` — loop de comandos via stdin
+    - `worker_manager.rs` — gerencia sub-agentes filhos
+    - `session_manager.rs` — gerencia sessões persistidas
+  - `aion-claw/brain/crates/` — crates de suporte (runtime, api, plugins…)
+  - `aion-claw/AUDIT.md` — registro de bugs corrigidos (Fases 1–4)
+  - `aion-claw/PLANO_IMPLEMENTACAO.md` — plano detalhado de implementação
+- `artifacts/api-server/` — Express server Node.js auxiliar
+- `lib/` — bibliotecas TypeScript compartilhadas (api-client, api-zod, db)
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- Protocolo JSON-lines via stdin/stdout: cada mensagem é uma linha JSON (commands chegam, events saem)
+- `bridge.rs` é o núcleo — contém o loop de agente, dispatcher de tools, permission enforcer, compactação de contexto e integração LSP
+- MCP unificado: `McpSession` enum suporta `Stdio` e `Http` com interface polimórfica idêntica via `call_tool()`
+- Sessões salvas atomicamente (write-to-tmp + `fs::rename`) para evitar corrupção em crash
+- Linker `mold` via Nix store path fixo — garantido existir no ambiente Replit (verificado)
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+aion-claw é um binário que expõe um agente LLM via protocolo JSON-lines. Recebe comandos (`Message`, `ApprovePlan`, `SetMode`, `AddMcpServer`…) e emite eventos (`TextDelta`, `StreamEnd`, `ToolCall`, `PlanReady`…). Suporta:
+- Modelos: Anthropic Claude, OpenAI-compat, AWS Bedrock
+- Tools: file ops, bash, grep, LSP diagnostics, sub-agentes
+- MCP: stdio + HTTP/SSE/Streamable HTTP com OAuth PKCE
+- Modos: `default`, `auto_edit`, `yolo`, `plan`
 
 ## User preferences
 
-_Populate as you build — explicit user instructions worth remembering across sessions._
+- O programa principal é o aion-claw (Rust), não o servidor Node.js
+- Rust stable (1.88) instalado no ambiente via módulo `rust-stable`
+- Build artifacts em `aion-claw/target/` estão no `.gitignore`
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- **Não rodar `pnpm dev` na raiz** — não há script dev na raiz do workspace
+- **Linker mold**: configurado em `aion-claw/.cargo/config.toml` com caminho Nix fixo — funciona neste ambiente, mas pode quebrar em outras máquinas
+- **`brain/crates/rusty-claude-cli`** não está nos `members` do `Cargo.toml` raiz — tem seu próprio workspace interno
+- Testes MCP stdio/stdio_bridge falham por precisar de processo externo — comportamento esperado (19 falhas de baseline)
+- Smoke test esperado: `{"type":"ready",...}` seguido de `{"type":"pong"}` em resposta a `{"type":"ping"}`
 
 ## Pointers
 
-- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details
+- `aion-claw/AUDIT.md` — registro completo de todos os bugs corrigidos (Fases 1–4)
+- `aion-claw/PLANO_IMPLEMENTACAO.md` — sessões de trabalho e decisões de design
+- `aion-claw/crates/aion-claw-bin/src/bridge.rs` — arquivo mais importante do projeto
