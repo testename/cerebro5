@@ -11,23 +11,6 @@ env = { "CI" = "true" }
 [workflows]
 runButton = "Project"
 
-[[workflows.workflow]]
-name = "Project"
-mode = "parallel"
-author = "agent"
-
-[[workflows.workflow.tasks]]
-task = "workflow.run"
-args = "aion-claw"
-
-[[workflows.workflow]]
-name = "aion-claw"
-author = "agent"
-
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "cd aion-claw && cargo run -p aion-claw-bin"
-
 [agent]
 stack = "PNPM_WORKSPACE"
 expertMode = true
