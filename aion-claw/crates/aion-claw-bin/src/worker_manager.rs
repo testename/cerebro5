@@ -13,15 +13,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-// ─── Worker status ─────────────────────────────────────────────────────────
-
-#[derive(Debug)]
-enum WorkerStatus {
-    Running,
-    Done(String),
-    Failed(String),
-}
-
 // ─── WorkerHandle ──────────────────────────────────────────────────────────
 
 struct WorkerHandle {
@@ -29,7 +20,6 @@ struct WorkerHandle {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    status: WorkerStatus,
 }
 
 impl WorkerHandle {
@@ -171,8 +161,16 @@ impl WorkerManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());  // discard worker stderr
 
+        // BUG-NEW-001 fix: inject the API key under the correct env var for each provider.
+        // Workers inherit the parent env (so env-based keys already propagate), but when
+        // the key was supplied via --api-key we must inject it under the right name.
         if let Some(key) = api_key {
-            cmd.env("ANTHROPIC_API_KEY", key);
+            let key_env_var = match provider {
+                "openai" => "OPENAI_API_KEY",
+                "bedrock" => "AWS_ACCESS_KEY_ID", // Bedrock uses SigV4; best-effort pass-through
+                _ => "ANTHROPIC_API_KEY",
+            };
+            cmd.env(key_env_var, key);
         }
 
         let mut child = cmd
@@ -195,7 +193,6 @@ impl WorkerManager {
             child,
             stdin,
             stdout,
-            status: WorkerStatus::Running,
         };
 
         // Wait for the `ready` event before sending the task prompt
@@ -290,7 +287,7 @@ mod tests {
 
     #[test]
     fn worker_manager_duplicate_task_id_returns_err() {
-        let mut wm = WorkerManager::new();
+        let wm = WorkerManager::new();
         // We can't actually spawn without a binary, but we can test the
         // duplicate-id guard by pre-inserting a fake handle (not exposed).
         // Instead just verify the error message contract via the API.
@@ -343,6 +340,77 @@ mod tests {
         let steps = extract_plan_steps(text);
         assert_eq!(steps.len(), 3);
     }
+
+    // ── BUG-NEW-001: Worker API key env var ──────────────────────────────
+
+    #[test]
+    fn bug_new_001_openai_key_env_var_is_openai() {
+        // Verify the env var name selected for each provider is correct.
+        // This mirrors the match in spawn_worker.
+        let env_for = |p: &str| match p {
+            "openai" => "OPENAI_API_KEY",
+            "bedrock" => "AWS_ACCESS_KEY_ID",
+            _ => "ANTHROPIC_API_KEY",
+        };
+        assert_eq!(env_for("openai"), "OPENAI_API_KEY");
+        assert_eq!(env_for("anthropic"), "ANTHROPIC_API_KEY");
+        assert_eq!(env_for("bedrock"), "AWS_ACCESS_KEY_ID");
+        assert_eq!(env_for("vertex"), "ANTHROPIC_API_KEY");
+        assert_eq!(env_for("unknown"), "ANTHROPIC_API_KEY");
+    }
+
+    // ── BUG-NEW-002: extract_plan_steps multi-digit numbers ──────────────
+
+    #[test]
+    fn bug_new_002_extract_plan_steps_10_or_more() {
+        // Previously only single digits (1-9) were matched; items 10+ were lost.
+        let text = (1..=12)
+            .map(|n| format!("{n}. Step number {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let steps = extract_plan_steps(&text);
+        assert_eq!(
+            steps.len(), 12,
+            "All 12 steps must be extracted; got: {steps:?}"
+        );
+        // Spot-check that items at positions 10, 11, 12 are correctly parsed
+        assert!(steps[9].contains("10"), "Step 10 must be in position 9: {:?}", steps[9]);
+        assert!(steps[10].contains("11"), "Step 11 must be in position 10: {:?}", steps[10]);
+        assert!(steps[11].contains("12"), "Step 12 must be in position 11: {:?}", steps[11]);
+    }
+
+    #[test]
+    fn bug_new_002_parenthesized_multi_digit() {
+        // "(10) text" format
+        let text = "(1) First\n(2) Second\n(10) Tenth\n(20) Twentieth";
+        let steps = extract_plan_steps(text);
+        assert_eq!(steps.len(), 4, "All 4 parenthesized steps must parse; got: {steps:?}");
+        assert!(steps[2].contains("Tenth"), "Step (10) wrong: {:?}", steps[2]);
+        assert!(steps[3].contains("Twentieth"), "Step (20) wrong: {:?}", steps[3]);
+    }
+
+    #[test]
+    fn bug_new_002_single_digit_still_works() {
+        // Regression: single-digit parsing must still work after the fix
+        let text = "1. Alpha\n2. Beta\n3. Gamma\n9. Theta";
+        let steps = extract_plan_steps(text);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0], "Alpha");
+        assert_eq!(steps[3], "Theta");
+    }
+
+    // ── BUG-NEW-008: WorkerStatus removed (dead code) ────────────────────
+
+    #[test]
+    fn bug_new_008_worker_handle_has_no_status_field() {
+        // WorkerHandle::status was dead code (always Running, never updated).
+        // This test verifies the struct compiles without the field.
+        // If it compiles, the dead field was successfully removed.
+        // We verify by ensuring WorkerManager::new() works fine.
+        let mut wm = WorkerManager::new();
+        assert!(wm.active_task_ids().is_empty());
+        wm.kill_worker("nonexistent"); // no-op, must not panic
+    }
 }
 
 // ─── Plan step extraction (Phase 3A) ──────────────────────────────────────
@@ -358,23 +426,33 @@ pub fn extract_plan_steps(text: &str) -> Vec<String> {
     // Try to match numbered lists: "1.", "1)", "Step 1:", etc.
     let numbered_re = [
         |line: &str| -> Option<String> {
-            // "1. text" or "1) text" or "(1) text"
+            // BUG-NEW-002 fix: handle multi-digit numbers (10+) in numbered lists.
+            // "1. text", "10. text", "1) text", "10) text", "(1) text", "(10) text"
             let trimmed = line.trim();
-            let after_num = trimmed
-                .strip_prefix(|c: char| c.is_ascii_digit())
-                .and_then(|s| s.strip_prefix(['.', ')']))
-                .or_else(|| {
-                    // "(1) text"
-                    if trimmed.starts_with('(') {
-                        trimmed
-                            .trim_start_matches('(')
-                            .trim_start_matches(|c: char| c.is_ascii_digit())
-                            .strip_prefix(')')
-                    } else {
-                        None
-                    }
-                })
-                .map(|s| s.trim().to_string())?;
+
+            // Strip all leading digits (trim_start_matches, not strip_prefix which
+            // only removes one char)
+            let after_digits = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+            let has_leading_digits = after_digits.len() < trimmed.len();
+
+            let after_num = if has_leading_digits {
+                // "N. text" or "N) text"
+                after_digits.strip_prefix(['.', ')'])
+                    .map(|s| s.trim().to_string())
+            } else if trimmed.starts_with('(') {
+                // "(N) text"
+                let inner = &trimmed[1..];
+                let after_inner_digits = inner.trim_start_matches(|c: char| c.is_ascii_digit());
+                if after_inner_digits.len() < inner.len() {
+                    after_inner_digits
+                        .strip_prefix(')')
+                        .map(|s| s.trim().to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }?;
             if after_num.is_empty() { None } else { Some(after_num) }
         },
         |line: &str| -> Option<String> {

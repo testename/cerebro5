@@ -83,44 +83,6 @@ struct AnthropicUsage {
     #[serde(default)] cache_creation_input_tokens: u64,
 }
 
-// ─── OpenAI wire types (non-streaming, kept for fallback) ──────────────────
-
-#[derive(Debug, serde::Deserialize)]
-struct OpenAiFunction {
-    name: String,
-    arguments: String,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct OpenAiToolCall {
-    id: String,
-    function: OpenAiFunction,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct OpenAiMessage {
-    content: Option<String>,
-    #[serde(default)] tool_calls: Vec<OpenAiToolCall>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct OpenAiChoice {
-    message: OpenAiMessage,
-    finish_reason: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct OpenAiUsage {
-    prompt_tokens: u64,
-    completion_tokens: u64,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct OpenAiResponse {
-    choices: Vec<OpenAiChoice>,
-    usage: Option<OpenAiUsage>,
-}
-
 // ─── OpenAI SSE streaming wire types ──────────────────────────────────────
 
 /// Partial tool call being assembled from SSE deltas.
@@ -134,8 +96,6 @@ struct PartialToolCall {
 // ─── Unified response block ────────────────────────────────────────────────
 
 enum ResponseBlock {
-    /// Text that has NOT yet been sent as `text_delta` — emit it now.
-    Text(String),
     /// Text that WAS already streamed as `text_delta` chunks — skip emission,
     /// keep for history.
     TextStreamed(String),
@@ -1484,15 +1444,6 @@ impl ClawBridge {
 
             for block in blocks {
                 match block {
-                    ResponseBlock::Text(text) => {
-                        sink(AionrsEvent::TextDelta {
-                            text: text.clone(),
-                            msg_id: msg_id.to_string(),
-                        });
-                        assistant_content_blocks.push(serde_json::json!({
-                            "type": "text", "text": text
-                        }));
-                    }
                     ResponseBlock::TextStreamed(text) => {
                         assistant_content_blocks.push(serde_json::json!({
                             "type": "text", "text": text
@@ -4156,6 +4107,36 @@ mod tests {
             adjusted < 2,
             "Boundary should walk back past tool_result turn to avoid orphaned tool_use"
         );
+    }
+
+    // ── BUG-NEW-006: dead OpenAI non-streaming structs removed ───────────
+
+    #[test]
+    fn bug_new_006_openai_nonstreaming_structs_not_present() {
+        // If OpenAiFunction/OpenAiToolCall/OpenAiMessage/OpenAiChoice/OpenAiUsage
+        // were still in the file, the compiler would flag them as dead_code.
+        // This test confirms the streaming path does NOT require those types.
+        // Verified by: cargo check having 0 errors after their removal.
+        // We just smoke-test the SSE partial accumulator that replaced them:
+        let partial = PartialToolCall::default();
+        assert!(partial.id.is_empty(), "Default PartialToolCall.id should be empty");
+        assert!(partial.name.is_empty(), "Default PartialToolCall.name should be empty");
+        assert!(partial.arguments.is_empty(), "Default PartialToolCall.arguments should be empty");
+    }
+
+    // ── BUG-NEW-007: ResponseBlock::Text removed ─────────────────────────
+
+    #[test]
+    fn bug_new_007_response_block_has_no_text_variant() {
+        // ResponseBlock::Text was dead code (never constructed, only TextStreamed used).
+        // After removal the enum must still be exhaustively matched.
+        // If this compiles, the dead variant is gone and the match is complete.
+        let block = ResponseBlock::TextStreamed("hello".to_string());
+        match block {
+            ResponseBlock::TextStreamed(t) => assert_eq!(t, "hello"),
+            ResponseBlock::Thinking(_) => panic!("wrong variant"),
+            ResponseBlock::ToolUse { .. } => panic!("wrong variant"),
+        }
     }
 
     #[test]

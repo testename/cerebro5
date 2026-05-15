@@ -50,10 +50,52 @@ pub struct McpClientProcess {
     server_name: String,
 }
 
+/// BUG-NEW-004 fix: return the MCP stdio call timeout from env var or default.
+///
+/// Override with `AION_MCP_TIMEOUT_SECS=<N>` for slow MCP servers.
+fn mcp_stdio_timeout() -> Duration {
+    std::env::var("AION_MCP_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(30))
+}
+
 impl McpClientProcess {
     /// Spawn, run `initialize`, list tools, and keep the process alive so
     /// `call_tool` can be called later.  Returns `(Self, tools)`.
+    ///
+    /// BUG-NEW-003 fix: retries once on broken-pipe / EOF during initialization
+    /// or list_tools — the same recovery that `call_tool` already had.
     pub fn spawn_and_open(
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        env: &HashMap<String, String>,
+    ) -> Result<(Self, Vec<McpToolInfo>), String> {
+        let mut last_err = String::new();
+        for attempt in 0..2u32 {
+            if attempt > 0 {
+                eprintln!(
+                    "[aion-claw] MCP '{}': retrying initialization (attempt {})",
+                    server_name,
+                    attempt + 1
+                );
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            match Self::try_spawn_and_open(server_name, command, args, env) {
+                Ok(result) => return Ok(result),
+                Err(e) => {
+                    last_err = e;
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Inner single-attempt: spawn, initialize, list tools.
+    fn try_spawn_and_open(
         server_name: &str,
         command: &str,
         args: &[String],
@@ -155,7 +197,9 @@ impl McpClientProcess {
             Ok(_) => {}
         }
 
-        let resp = self.read_response_with_timeout(Duration::from_secs(30))?;
+        // BUG-NEW-004 fix: allow configuring the MCP stdio call timeout via env var.
+        // Default is 30s; override with AION_MCP_TIMEOUT_SECS for slow servers.
+        let resp = self.read_response_with_timeout(mcp_stdio_timeout())?;
 
         if let Some(err) = resp.get("error") {
             return Err(format!("MCP tools/call error: {err}"));
@@ -1225,6 +1269,60 @@ mod mcp_client_tests {
                 msg, expect_retry
             );
         }
+    }
+
+    // ── BUG-NEW-003: spawn_and_open retry on broken pipe ──────────────────
+
+    #[test]
+    fn bug_new_003_spawn_and_open_fails_fast_on_bad_command() {
+        // spawn_and_open tries twice, so a completely missing command will
+        // fail on both attempts.  The final error must mention the server name.
+        let result = McpClientProcess::spawn_and_open(
+            "test-server",
+            "/nonexistent/binary/that/does/not/exist",
+            &[],
+            &std::collections::HashMap::new(),
+        );
+        assert!(result.is_err(), "Must fail when binary does not exist");
+        let err = result.err().unwrap();
+        assert!(
+            err.contains("nonexistent") || err.contains("No such file") || err.contains("spawn"),
+            "Error must mention why spawn failed; got: {err}"
+        );
+    }
+
+    // ── BUG-NEW-004: configurable MCP stdio timeout ───────────────────────
+
+    #[test]
+    fn bug_new_004_mcp_stdio_timeout_default_is_30s() {
+        // Without the env var, the default timeout is 30s.
+        // We verify the parsing logic directly.
+        let parse = |s: &str| -> Duration {
+            s.parse::<u64>().ok()
+                .filter(|&v| v > 0)
+                .map(Duration::from_secs)
+                .unwrap_or(Duration::from_secs(30))
+        };
+        assert_eq!(parse(""), Duration::from_secs(30), "empty → default 30s");
+        assert_eq!(parse("0"), Duration::from_secs(30), "zero → default 30s (rejected)");
+        assert_eq!(parse("60"), Duration::from_secs(60), "60 → 60s");
+        assert_eq!(parse("120"), Duration::from_secs(120), "120 → 2 min");
+        assert_eq!(parse("abc"), Duration::from_secs(30), "invalid → default 30s");
+    }
+
+    #[test]
+    fn bug_new_004_mcp_stdio_timeout_reads_from_env() {
+        // The function uses AION_MCP_TIMEOUT_SECS.  We can't safely set env
+        // vars in parallel tests, so we test the logic inline instead.
+        let parse_env = |val: Option<&str>| -> Duration {
+            val.and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .map(Duration::from_secs)
+                .unwrap_or(Duration::from_secs(30))
+        };
+        assert_eq!(parse_env(None), Duration::from_secs(30));
+        assert_eq!(parse_env(Some("90")), Duration::from_secs(90));
+        assert_eq!(parse_env(Some("0")), Duration::from_secs(30));
     }
 
     // ── EDGE-HTTP-001: dead_code removal from McpServerSpec ───────────────

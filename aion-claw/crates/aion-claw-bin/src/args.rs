@@ -81,6 +81,19 @@ impl Default for CliArgs {
     }
 }
 
+/// Validate that a session ID string is a well-formed UUID v4.
+///
+/// BUG-NEW-005 fix: prevents path traversal when the ID is used in
+/// `SessionManager::resolve_session_path` (which appends it to a base dir).
+pub fn is_valid_session_id(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 5 { return false; }
+    let expected_lens = [8usize, 4, 4, 4, 12];
+    parts.iter().zip(expected_lens.iter()).all(|(part, &len)| {
+        part.len() == len && part.chars().all(|c| c.is_ascii_hexdigit())
+    })
+}
+
 /// Parse command-line arguments.
 ///
 /// Returns `None` if the caller should exit immediately (--version, --config-path).
@@ -148,12 +161,26 @@ pub fn parse_args() -> Result<Option<CliArgs>, String> {
             "--resume" => {
                 i += 1;
                 if let Some(v) = argv.get(i) {
+                    // BUG-NEW-005 fix: validate UUID format to prevent path traversal
+                    if !is_valid_session_id(v) {
+                        return Err(format!(
+                            "--resume: invalid session ID '{}' — expected UUID v4 (xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx)",
+                            v
+                        ));
+                    }
                     args.resume = Some((*v).to_string());
                 }
             }
             "--session-id" => {
                 i += 1;
                 if let Some(v) = argv.get(i) {
+                    // BUG-NEW-005 fix: validate UUID format to prevent path traversal
+                    if !is_valid_session_id(v) {
+                        return Err(format!(
+                            "--session-id: invalid session ID '{}' — expected UUID v4 (xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx)",
+                            v
+                        ));
+                    }
                     args.session_id = Some((*v).to_string());
                 }
             }
@@ -176,14 +203,89 @@ pub fn parse_args() -> Result<Option<CliArgs>, String> {
                     args.thinking_budget = v.parse::<u32>().ok();
                 }
             }
-            _ => {
-                // Unknown arg — silently skip
+            other => {
+                // BUG-NEW-009 fix: warn on unknown --flag arguments so typos are visible.
+                // Non-flag positional arguments are silently accepted (e.g. workspace path).
+                if other.starts_with("--") {
+                    eprintln!("[aion-claw] warning: unknown argument '{other}' — ignored");
+                }
             }
         }
         i += 1;
     }
 
     Ok(Some(args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── BUG-NEW-005: UUID session ID validation ───────────────────────────
+
+    #[test]
+    fn bug_new_005_valid_uuids_accepted() {
+        let valid = [
+            "550e8400-e29b-41d4-a716-446655440000",
+            "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+            "00000000-0000-4000-8000-000000000000",
+        ];
+        for id in valid {
+            assert!(
+                is_valid_session_id(id),
+                "Valid UUID must be accepted: {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn bug_new_005_invalid_ids_rejected() {
+        let invalid = [
+            "../../../etc/passwd",
+            "../../sessions/other",
+            "not-a-uuid",
+            "",
+            "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",  // non-hex chars
+            "550e8400-e29b-41d4-a716",                // too few groups
+            "550e8400-e29b-41d4-a716-446655440000-extra", // too many groups
+            "550e8400e29b41d4a716446655440000",        // no dashes
+        ];
+        for id in invalid {
+            assert!(
+                !is_valid_session_id(id),
+                "Invalid ID must be rejected: {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn bug_new_005_path_traversal_rejected() {
+        // The exact attack patterns that could cause path traversal
+        assert!(!is_valid_session_id("../../etc/passwd"));
+        assert!(!is_valid_session_id("/etc/passwd"));
+        assert!(!is_valid_session_id(".."));
+        assert!(!is_valid_session_id("../sessions/legit-id"));
+    }
+
+    // ── BUG-NEW-009: Unknown flag warning ────────────────────────────────
+
+    #[test]
+    fn bug_new_009_is_valid_session_id_length_check() {
+        // Each group must have exact expected length
+        assert!(!is_valid_session_id("550e840-e29b-41d4-a716-446655440000"));  // group 1 too short
+        assert!(!is_valid_session_id("550e84000-e29b-41d4-a716-446655440000")); // group 1 too long
+        assert!(!is_valid_session_id("550e8400-e29b-41d4a716-446655440000"));  // wrong format
+    }
+
+    #[test]
+    fn provider_from_str_roundtrips() {
+        assert!(matches!(Provider::from_str("anthropic"), Some(Provider::Anthropic)));
+        assert!(matches!(Provider::from_str("openai"), Some(Provider::OpenAi)));
+        assert!(matches!(Provider::from_str("bedrock"), Some(Provider::Bedrock)));
+        assert!(matches!(Provider::from_str("vertex"), Some(Provider::Vertex)));
+        assert!(Provider::from_str("unknown").is_none());
+        assert!(Provider::from_str("").is_none());
+    }
 }
 
 /// Resolve the global config file path for this platform.

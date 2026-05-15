@@ -7,7 +7,7 @@ Agente de IA em Rust que atua como bridge entre uma UI e modelos LLM (Anthropic/
 ### aion-claw (programa principal)
 - `cd aion-claw && cargo build -p aion-claw-bin` — compilar o binário (debug)
 - `cd aion-claw && cargo build -p aion-claw-bin --release` — compilar otimizado
-- `cd aion-claw && cargo test -p aion-claw-bin` — rodar testes (41 PASS esperados)
+- `cd aion-claw && cargo test -p aion-claw-bin` — rodar testes (70 PASS esperados)
 - `cd aion-claw && cargo check -p aion-claw-bin` — checar compilação sem buildar
 - Workflow `aion-claw` — roda `cargo run -p aion-claw-bin` (não inicia automaticamente)
 
