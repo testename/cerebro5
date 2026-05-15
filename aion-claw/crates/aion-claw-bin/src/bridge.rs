@@ -582,10 +582,13 @@ pub struct McpServerSpec {
 /// Result of `ClawBridge::add_mcp_server`.
 ///
 /// - `tool_names`: names of tools registered (may be empty for transport errors).
+/// - `prompt_names`: names of prompt templates registered (BUG-NEW-011).
 /// - `warnings`: non-fatal human-readable messages to surface as `Info` events.
 /// - `oauth_required`: when `Some`, the server needs OAuth; UI must open the URL.
 pub struct McpAddResult {
     pub tool_names: Vec<String>,
+    /// BUG-NEW-011: prompt template names from `prompts/list`.
+    pub prompt_names: Vec<String>,
     pub warnings: Vec<String>,
     /// `(auth_url, state_nonce)` pair when OAuth is required.
     pub oauth_required: Option<(String, String)>,
@@ -627,6 +630,16 @@ pub struct McpTool {
     pub tool_name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
+}
+
+/// BUG-NEW-011: A prompt template advertised by an MCP server, stored in ClawBridge.
+/// Exposed to the LLM as tool `mcp_{server}_prompt_{prompt_name}`.
+#[derive(Debug, Clone)]
+pub struct McpPrompt {
+    pub server_name: String,
+    pub prompt_name: String,
+    pub description: String,
+    pub arguments: Vec<crate::mcp_client::McpPromptArgument>,
 }
 
 // ─── Inline LSP registry (Phase 2B) ───────────────────────────────────────
@@ -904,6 +917,8 @@ pub struct ClawBridge {
     pub history: Vec<ConvMessage>,
     mcp_servers: Vec<McpServerSpec>,
     mcp_tools: Vec<McpTool>,
+    /// BUG-NEW-011: prompt templates from registered MCP servers.
+    mcp_prompts: Vec<McpPrompt>,
     /// Live MCP sessions (stdio or HTTP), keyed by server name.
     mcp_active_sessions: HashMap<String, McpSession>,
     /// Cached LSP / compiler diagnostics exposed as the `lsp_query` tool.
@@ -962,6 +977,7 @@ impl ClawBridge {
             history: Vec::new(),
             mcp_servers: Vec::new(),
             mcp_tools: Vec::new(),
+            mcp_prompts: Vec::new(),
             mcp_active_sessions: HashMap::new(),
             lsp_registry: LspRegistry::new(),
             worker_manager: WorkerManager::new(),
@@ -1100,8 +1116,10 @@ impl ClawBridge {
                     }
                     self.mcp_active_sessions
                         .insert(name.clone(), McpSession::Http(session));
+                    // BUG-NEW-011: list prompt templates from the server.
+                    let prompt_names = self.collect_mcp_prompts(&name);
                     self.mcp_servers.push(spec);
-                    Ok(McpAddResult { tool_names, warnings: vec![], oauth_required: None })
+                    Ok(McpAddResult { tool_names, prompt_names, warnings: vec![], oauth_required: None })
                 }
                 Err(e) => {
                     // FASE 2D: detect HTTP 401/403 and initiate OAuth PKCE flow.
@@ -1134,6 +1152,7 @@ impl ClawBridge {
                             });
                             return Ok(McpAddResult {
                                 tool_names: vec![],
+                                prompt_names: vec![],
                                 warnings: vec![],
                                 oauth_required: Some((auth_url, state)),
                             });
@@ -1143,6 +1162,7 @@ impl ClawBridge {
                     eprintln!("[aion-claw] MCP HTTP connect error for '{name}': {e}");
                     Ok(McpAddResult {
                         tool_names: vec![],
+                        prompt_names: vec![],
                         warnings: vec![format!("MCP '{name}' connect error: {e}")],
                         oauth_required: None,
                     })
@@ -1159,6 +1179,7 @@ impl ClawBridge {
             );
             self.mcp_servers.push(spec);
             return Ok(McpAddResult {
+                prompt_names: vec![],
                 tool_names: vec![],
                 warnings: vec![warning],
                 oauth_required: None,
@@ -1183,8 +1204,10 @@ impl ClawBridge {
                     });
                 }
                 self.mcp_active_sessions.insert(name.clone(), McpSession::Stdio(session));
+                // BUG-NEW-011: list prompt templates from the server.
+                let prompt_names = self.collect_mcp_prompts(&name);
                 self.mcp_servers.push(spec);
-                Ok(McpAddResult { tool_names, warnings: vec![], oauth_required: None })
+                Ok(McpAddResult { tool_names, prompt_names, warnings: vec![], oauth_required: None })
             }
             Err(e) => {
                 let warning = format!("MCP '{name}' spawn error: {e}");
@@ -1192,6 +1215,7 @@ impl ClawBridge {
                 self.mcp_servers.push(spec);
                 Ok(McpAddResult {
                     tool_names: vec![],
+                    prompt_names: vec![],
                     warnings: vec![warning],
                     oauth_required: None,
                 })
@@ -1252,9 +1276,85 @@ impl ClawBridge {
                 }
                 self.mcp_active_sessions
                     .insert(server_name.to_string(), McpSession::Http(session));
-                Ok(McpAddResult { tool_names, warnings: vec![], oauth_required: None })
+                // BUG-NEW-011: refresh prompts for this server after OAuth.
+                self.mcp_prompts.retain(|p| p.server_name != server_name);
+                let prompt_names = self.collect_mcp_prompts(server_name);
+                Ok(McpAddResult { tool_names, prompt_names, warnings: vec![], oauth_required: None })
             }
             Err(e) => Err(format!("MCP HTTP connect failed after OAuth for '{server_name}': {e}")),
+        }
+    }
+
+    /// BUG-NEW-011: Query the active MCP session for `server_name` via
+    /// `prompts/list` and store the results in `self.mcp_prompts`.
+    /// Returns the list of registered prompt names (for `McpAddResult`).
+    /// Silently swallows errors — a server with no prompts is not an error.
+    fn collect_mcp_prompts(&mut self, server_name: &str) -> Vec<String> {
+        let prompts = match self.mcp_active_sessions.get_mut(server_name) {
+            Some(session) => match session.list_prompts() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!(
+                        "[aion-claw] MCP '{}': prompts/list error (ignored): {}",
+                        server_name, e
+                    );
+                    return vec![];
+                }
+            },
+            None => return vec![],
+        };
+
+        let server_safe = server_name.replace('-', "_").replace('.', "_");
+        let mut names = Vec::with_capacity(prompts.len());
+        for p in prompts {
+            let prompt_safe = p.name.replace('-', "_").replace('.', "_");
+            let registered = format!("mcp_{server_safe}_prompt_{prompt_safe}");
+            names.push(registered);
+            self.mcp_prompts.push(McpPrompt {
+                server_name: server_name.to_string(),
+                prompt_name: p.name,
+                description: p.description.unwrap_or_default(),
+                arguments: p.arguments,
+            });
+        }
+        names
+    }
+
+    /// BUG-NEW-011: Compute the registered tool name for a prompt.
+    fn mcp_prompt_registered_name(server_name: &str, prompt_name: &str) -> String {
+        format!(
+            "mcp_{}_prompt_{}",
+            server_name.replace('-', "_").replace('.', "_"),
+            prompt_name.replace('-', "_").replace('.', "_")
+        )
+    }
+
+    /// BUG-NEW-011: Dispatch a call to an MCP prompt template.
+    fn dispatch_mcp_prompt(
+        &mut self,
+        registered_name: &str,
+        input: &serde_json::Value,
+    ) -> Result<String, String> {
+        let mcp_prompt = self
+            .mcp_prompts
+            .iter()
+            .find(|p| Self::mcp_prompt_registered_name(&p.server_name, &p.prompt_name) == registered_name)
+            .cloned();
+
+        let mcp_prompt = match mcp_prompt {
+            Some(p) => p,
+            None => return Err(format!("MCP prompt '{registered_name}' not found in registry")),
+        };
+
+        match self.mcp_active_sessions.get_mut(&mcp_prompt.server_name) {
+            Some(session) => {
+                let args = input.clone();
+                session.get_prompt(&mcp_prompt.prompt_name, &args)
+            }
+            None => Err(format!(
+                "MCP server '{}' has no active session",
+                mcp_prompt.server_name
+            )),
         }
     }
 
@@ -1837,6 +1937,13 @@ impl ClawBridge {
             return self.dispatch_repo_map(input);
         }
         if tool_name.starts_with("mcp_") {
+            // BUG-NEW-011: prompt tools share the mcp_ prefix; check prompts first.
+            let is_prompt = self.mcp_prompts.iter().any(|p| {
+                Self::mcp_prompt_registered_name(&p.server_name, &p.prompt_name) == tool_name
+            });
+            if is_prompt {
+                return self.dispatch_mcp_prompt(tool_name, input);
+            }
             return self.dispatch_mcp_tool(tool_name, input);
         }
         tool_registry.execute(tool_name, input)
@@ -2626,6 +2733,38 @@ impl ClawBridge {
                 ),
                 "description": format!("[MCP:{}] {}", mcp_tool.server_name, mcp_tool.description),
                 "input_schema": mcp_tool.input_schema
+            }));
+        }
+
+        // BUG-NEW-011: expose each MCP prompt template as a tool.
+        // Name scheme: mcp_{server}_prompt_{prompt_name}
+        for mcp_prompt in &self.mcp_prompts {
+            let mut properties = serde_json::Map::new();
+            let mut required_args: Vec<serde_json::Value> = Vec::new();
+            for arg in &mcp_prompt.arguments {
+                let prop = serde_json::json!({
+                    "type": "string",
+                    "description": arg.description.as_deref().unwrap_or("")
+                });
+                properties.insert(arg.name.clone(), prop);
+                if arg.required {
+                    required_args.push(serde_json::Value::String(arg.name.clone()));
+                }
+            }
+            specs.push(serde_json::json!({
+                "name": Self::mcp_prompt_registered_name(
+                    &mcp_prompt.server_name,
+                    &mcp_prompt.prompt_name
+                ),
+                "description": format!(
+                    "[MCP Prompt:{}] {}",
+                    mcp_prompt.server_name, mcp_prompt.description
+                ),
+                "input_schema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required_args
+                }
             }));
         }
 
@@ -4153,5 +4292,160 @@ mod tests {
         // keep_from = 2 points at a plain user message — no adjustment needed
         let adjusted = adjust_compaction_boundary(&history, 2);
         assert_eq!(adjusted, 2, "Plain user turn should not trigger boundary walk-back");
+    }
+
+    // ── BUG-NEW-011: MCP Prompts API ──────────────────────────────────────
+
+    /// Minimal ClawBridge for unit tests that do not need a live API connection.
+    fn make_test_bridge() -> ClawBridge {
+        use crate::args::CliArgs;
+        use crate::provider::{ProviderKind, ResolvedProvider};
+        use crate::session_manager::SessionSpec;
+
+        let args = CliArgs::default();
+        let provider = ResolvedProvider {
+            kind: ProviderKind::Anthropic,
+            model: "claude-test".to_string(),
+            api_key: None,
+            base_url: None,
+        };
+        let session = SessionSpec::new("/tmp");
+        ClawBridge::new(&args, provider, session)
+    }
+
+    #[test]
+    fn bug_new_011_mcp_prompt_registered_name_hyphens_to_underscores() {
+        // Hyphens in both server and prompt names must become underscores so the
+        // name is a valid identifier for the LLM tool dispatch table.
+        let name = ClawBridge::mcp_prompt_registered_name("my-server", "code-review");
+        assert_eq!(name, "mcp_my_server_prompt_code_review");
+    }
+
+    #[test]
+    fn bug_new_011_mcp_prompt_registered_name_dots_to_underscores() {
+        let name = ClawBridge::mcp_prompt_registered_name("v2.my.server", "ask.user");
+        assert_eq!(name, "mcp_v2_my_server_prompt_ask_user");
+    }
+
+    #[test]
+    fn bug_new_011_mcp_prompt_registered_name_plain() {
+        let name = ClawBridge::mcp_prompt_registered_name("filesystem", "summarize");
+        assert_eq!(name, "mcp_filesystem_prompt_summarize");
+    }
+
+    #[test]
+    fn bug_new_011_mcp_prompts_exposed_in_tool_specs() {
+        // A ClawBridge with a registered McpPrompt must include it in the tool
+        // spec list returned by build_tool_specs_for_api.
+        use crate::mcp_client::McpPromptArgument;
+        let mut bridge = make_test_bridge();
+        bridge.mcp_prompts.push(McpPrompt {
+            server_name: "wiki".to_string(),
+            prompt_name: "summarize-page".to_string(),
+            description: "Summarize a wiki page".to_string(),
+            arguments: vec![
+                McpPromptArgument {
+                    name: "url".to_string(),
+                    description: Some("Page URL".to_string()),
+                    required: true,
+                },
+                McpPromptArgument {
+                    name: "lang".to_string(),
+                    description: None,
+                    required: false,
+                },
+            ],
+        });
+
+        let specs = bridge.build_tool_specs_for_api();
+        let arr = specs.as_array().expect("tool specs must be array");
+
+        let prompt_spec = arr
+            .iter()
+            .find(|s| s.get("name").and_then(|n| n.as_str()) == Some("mcp_wiki_prompt_summarize_page"))
+            .expect("mcp_wiki_prompt_summarize_page must be in specs");
+
+        let desc = prompt_spec["description"].as_str().unwrap_or("");
+        assert!(desc.contains("[MCP Prompt:wiki]"), "description must have [MCP Prompt:wiki] prefix");
+        assert!(desc.contains("Summarize a wiki page"), "description must include the prompt description");
+
+        let schema = &prompt_spec["input_schema"];
+        assert_eq!(schema["type"], "object");
+        let props = &schema["properties"];
+        assert!(props.get("url").is_some(), "url argument must be in properties");
+        assert!(props.get("lang").is_some(), "lang argument must be in properties");
+
+        let required = schema["required"].as_array().expect("required must be array");
+        assert!(
+            required.iter().any(|r| r.as_str() == Some("url")),
+            "required must contain 'url'"
+        );
+        assert!(
+            !required.iter().any(|r| r.as_str() == Some("lang")),
+            "optional 'lang' must NOT be in required"
+        );
+    }
+
+    #[test]
+    fn bug_new_011_dispatch_routes_to_prompt_not_tool() {
+        // When a tool name matches a registered McpPrompt, dispatch_tool must
+        // route to dispatch_mcp_prompt, not dispatch_mcp_tool.  Without an active
+        // session, dispatch_mcp_prompt returns an error about the missing session
+        // (not "not found"), confirming the routing took the prompt path.
+        use crate::mcp_client::McpPromptArgument;
+        let mut bridge = make_test_bridge();
+        bridge.mcp_prompts.push(McpPrompt {
+            server_name: "promptsrv".to_string(),
+            prompt_name: "greet".to_string(),
+            description: "Greeting prompt".to_string(),
+            arguments: vec![McpPromptArgument {
+                name: "name".to_string(),
+                description: None,
+                required: true,
+            }],
+        });
+
+        let result = bridge.dispatch_mcp_prompt(
+            "mcp_promptsrv_prompt_greet",
+            &serde_json::json!({"name": "World"}),
+        );
+        // No active session for "promptsrv", so we expect the session-missing error.
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("no active session"),
+            "Expected session-missing error, got: {err}"
+        );
+        // Crucially, it must NOT be the "not found in registry" error from dispatch_mcp_tool.
+        assert!(
+            !err.contains("not found in registry"),
+            "Routing hit the tools registry instead of the prompts registry"
+        );
+    }
+
+    #[test]
+    fn bug_new_011_dispatch_mcp_prompt_not_found_error() {
+        // Calling dispatch_mcp_prompt with an unregistered name must return
+        // the "not found in registry" error.
+        let mut bridge = make_test_bridge();
+        let result = bridge.dispatch_mcp_prompt(
+            "mcp_nonexistent_prompt_foo",
+            &serde_json::json!({}),
+        );
+        let err = result.unwrap_err();
+        assert!(err.contains("not found in registry"), "Expected not-found error, got: {err}");
+    }
+
+    #[test]
+    fn bug_new_011_mcp_add_result_has_prompt_names_field() {
+        // McpAddResult must carry a prompt_names field so callers can include
+        // prompts in the McpReady event.
+        let result = McpAddResult {
+            tool_names: vec!["tool_a".to_string()],
+            prompt_names: vec!["mcp_srv_prompt_greet".to_string()],
+            warnings: vec![],
+            oauth_required: None,
+        };
+        assert_eq!(result.prompt_names.len(), 1);
+        assert_eq!(result.prompt_names[0], "mcp_srv_prompt_greet");
     }
 }

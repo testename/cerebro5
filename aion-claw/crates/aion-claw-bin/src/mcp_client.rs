@@ -897,6 +897,23 @@ impl McpSession {
             Self::Http(c) => c.call_tool(tool_name, input),
         }
     }
+
+    /// BUG-NEW-011: List all prompt templates advertised by the MCP server.
+    /// Returns an empty Vec when the server does not implement `prompts/list`.
+    pub fn list_prompts(&mut self) -> Result<Vec<McpPromptInfo>, String> {
+        match self {
+            Self::Stdio(c) => c.list_prompts(),
+            Self::Http(c) => c.list_prompts(),
+        }
+    }
+
+    /// BUG-NEW-011: Render a prompt template by name with the given arguments.
+    pub fn get_prompt(&mut self, name: &str, arguments: &serde_json::Value) -> Result<String, String> {
+        match self {
+            Self::Stdio(c) => c.get_prompt(name, arguments),
+            Self::Http(c) => c.get_prompt(name, arguments),
+        }
+    }
 }
 
 // ─── OAuth credential store (Phase 2D) ────────────────────────────────────

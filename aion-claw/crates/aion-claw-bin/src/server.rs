@@ -232,6 +232,7 @@ fn handle_command(
                             &AionrsEvent::McpReady {
                                 name,
                                 tools: add_result.tool_names,
+                                prompts: add_result.prompt_names,
                             },
                         );
                     }
@@ -287,6 +288,7 @@ fn handle_command(
                         &AionrsEvent::McpReady {
                             name: server_name,
                             tools: add_result.tool_names,
+                            prompts: add_result.prompt_names,
                         },
                     );
                 }

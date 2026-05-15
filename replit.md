@@ -7,7 +7,7 @@ Agente de IA em Rust que atua como bridge entre uma UI e modelos LLM (Anthropic/
 ### aion-claw (programa principal)
 - `cd aion-claw && cargo build -p aion-claw-bin` — compilar o binário (debug)
 - `cd aion-claw && cargo build -p aion-claw-bin --release` — compilar otimizado
-- `cd aion-claw && cargo test -p aion-claw-bin` — rodar testes (70 PASS esperados)
+- `cd aion-claw && cargo test -p aion-claw-bin` — rodar testes (77 PASS esperados)
 - `cd aion-claw && cargo check -p aion-claw-bin` — checar compilação sem buildar
 - Workflow `aion-claw` — roda `cargo run -p aion-claw-bin` (não inicia automaticamente)
 
@@ -49,7 +49,7 @@ Agente de IA em Rust que atua como bridge entre uma UI e modelos LLM (Anthropic/
 
 - Protocolo JSON-lines via stdin/stdout: cada mensagem é uma linha JSON (commands chegam, events saem)
 - `bridge.rs` é o núcleo — contém o loop de agente, dispatcher de tools, permission enforcer, compactação de contexto e integração LSP
-- MCP unificado: `McpSession` enum suporta `Stdio` e `Http` com interface polimórfica idêntica via `call_tool()`
+- MCP unificado: `McpSession` enum suporta `Stdio` e `Http` com interface polimórfica idêntica via `call_tool()`, `list_prompts()`, `get_prompt()`
 - Sessões salvas atomicamente (write-to-tmp + `fs::rename`) para evitar corrupção em crash
 - Linker `mold` via Nix store path fixo — garantido existir no ambiente Replit (verificado)
 
@@ -77,6 +77,6 @@ aion-claw é um binário que expõe um agente LLM via protocolo JSON-lines. Rece
 
 ## Pointers
 
-- `aion-claw/AUDIT.md` — registro completo de todos os bugs corrigidos (Fases 1–4)
+- `aion-claw/AUDIT.md` — registro completo de todos os bugs corrigidos (Fases 1–6)
 - `aion-claw/PLANO_IMPLEMENTACAO.md` — sessões de trabalho e decisões de design
 - `aion-claw/crates/aion-claw-bin/src/bridge.rs` — arquivo mais importante do projeto

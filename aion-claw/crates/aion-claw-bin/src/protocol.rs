@@ -173,6 +173,9 @@ pub enum AionrsEvent {
     McpReady {
         name: String,
         tools: Vec<String>,
+        /// BUG-NEW-011: prompt template names registered from this MCP server.
+        #[serde(default)]
+        prompts: Vec<String>,
     },
     /// Phase 3A: emitted in Plan mode after the LLM produces its plan.
     /// The UI should display `steps` and prompt the user to approve or reject.

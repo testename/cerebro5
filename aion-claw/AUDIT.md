@@ -284,10 +284,50 @@ Ver PLANO_IMPLEMENTACAO.md §Fase 4.
 
 **Warnings restantes (7) — todos intencionais:**
 1. `PendingOAuthState.pkce_verifier` / `.oauth_config` — armazenados para completar o fluxo PKCE futuro (state_nonce já é validado; verifier será usado no token exchange)
-2. `McpPromptInfo` / `McpPromptArgument` — tipos definidos para o MCP Prompts API (funcionalidade planejada, BUG-NEW-011)
-3. `spawn_and_list` / `list_prompts` / `get_prompt` (stdio + HTTP) — APIs MCP Prompts, não expostas ainda
+2. `McpPromptInfo` / `McpPromptArgument` — tipos definidos para o MCP Prompts API (implementados na Fase 6, BUG-NEW-011)
+3. `spawn_and_list` — helper stdio obsoleto (não mais necessário)
 4. `with_binary` / `kill_worker` / `active_task_ids` — métodos públicos da API `WorkerManager`, usados em testes
 5. `let mut wm` (1 warning `unused_mut`) — corrigido nesta fase
+
+---
+
+## FASE 6 — BUG-NEW-011: MCP Prompts API
+
+**Implementado:** MCP `prompts/list` + `prompts/get` expostos como ferramentas dinâmicas para o LLM.
+
+### O que foi feito
+
+**`mcp_client.rs`**
+- Adicionado `McpSession::list_prompts()` e `McpSession::get_prompt()` — delegam para o impl stdio ou HTTP já existente.
+
+**`bridge.rs`**
+- Novo struct `McpPrompt { server_name, prompt_name, description, arguments }`.
+- Campo `mcp_prompts: Vec<McpPrompt>` em `ClawBridge`.
+- Campo `prompt_names: Vec<String>` em `McpAddResult`.
+- Novo método `collect_mcp_prompts(server_name)` — chamado após inserir a sessão ativa; faz `prompts/list`, ignora silenciosamente erros (servidor sem suporte retorna `-32601`, tratado no mcp_client).
+- `add_mcp_server` (HTTP e stdio) chama `collect_mcp_prompts` após registrar tools.
+- `handle_mcp_oauth_callback` descarta prompts antigos e re-executa `collect_mcp_prompts`.
+- `build_tool_specs_for_api` gera spec para cada prompt com nome `mcp_{server}_prompt_{prompt}`, schema com as args (required ↔ `required: true`) e descrição `[MCP Prompt:{server}] {desc}`.
+- Novo `mcp_prompt_registered_name(server, prompt)` (static) — transforma hífens e pontos em `_`.
+- `dispatch_tool`: ao detectar prefixo `mcp_`, verifica primeiro se o nome bate com um prompt registrado; se sim, roteia para `dispatch_mcp_prompt` (evita colisão com tools do mesmo server).
+- Novo `dispatch_mcp_prompt(registered_name, input)` — localiza o `McpPrompt`, chama `session.get_prompt(prompt_name, input)`.
+
+**`protocol.rs`**
+- `McpReady` agora inclui `prompts: Vec<String>` (campo com `#[serde(default)]` para retrocompatibilidade).
+
+**`server.rs`**
+- Ambos os pontos de emissão `McpReady` incluem `prompts: add_result.prompt_names`.
+
+### Testes adicionados (7 novos → 77 total)
+1. `bug_new_011_mcp_prompt_registered_name_hyphens_to_underscores`
+2. `bug_new_011_mcp_prompt_registered_name_dots_to_underscores`
+3. `bug_new_011_mcp_prompt_registered_name_plain`
+4. `bug_new_011_mcp_prompts_exposed_in_tool_specs` — verifica spec completa (nome, descrição, schema, required)
+5. `bug_new_011_dispatch_routes_to_prompt_not_tool` — garante que o roteamento vai para prompts e não para tools
+6. `bug_new_011_dispatch_mcp_prompt_not_found_error`
+7. `bug_new_011_mcp_add_result_has_prompt_names_field`
+
+**Resultado:** `77 PASS / 0 FAIL / 0 IGNORED`
 
 ---
 
