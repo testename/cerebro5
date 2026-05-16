@@ -42186,6 +42186,11 @@ var init_initStorage = __esm({
       } catch (e7) {
         console.warn("[Replit AI] Provider init skipped:", e7);
       }
+      try {
+        await seedNativeProviders();
+      } catch (e7) {
+        console.warn("[Native Providers] Seed failed:", e7);
+      }
       mark("done");
     };
     ProcessConfig = configFile;
@@ -576776,7 +576781,7 @@ function isGitlawbOpengateAPI(baseUrl) {
   try {
     const u = new URL(baseUrl);
     const h = u.hostname.toLowerCase();
-    return h === 'api.gitlawb.com' || h.endsWith('.gitlawb.com');
+    return h === 'opengateway.gitlawb.com' || h.endsWith('.gitlawb.com');
   } catch { return false; }
 }
 function isOpenCodeZenAPI(baseUrl) {
@@ -576804,6 +576809,40 @@ function isDashScopeCodingAPI(baseUrl) {
     return false;
   }
 }
+async function seedNativeProviders() {
+  const existing = await ProcessConfig.get("model.config") ?? [];
+  const existingIds = new Set(existing.map((p) => p.id));
+  const toAdd = [];
+  if (!existingIds.has("native-gitlawb-mimo")) {
+    toAdd.push({
+      id: "native-gitlawb-mimo",
+      platform: "custom",
+      name: "Gitlawb Opengateway (MiMo)",
+      baseUrl: "https://opengateway.gitlawb.com/v1/xiaomi-mimo",
+      apiKey: "qualquer-coisa",
+      model: ["mimo-v2.5-pro","mimo-v2-pro","mimo-v2.5","mimo-v2-omni","mimo-v2-flash"],
+      useModel: "mimo-v2.5-pro",
+      enabled: true
+    });
+  }
+  if (!existingIds.has("native-opencode-zen")) {
+    toAdd.push({
+      id: "native-opencode-zen",
+      platform: "custom",
+      name: "OpenCode Zen",
+      baseUrl: "https://opencode.ai/zen/v1",
+      apiKey: "",
+      model: ["kimi-k2.5-free","glm-5-free","minimax-m2.7-free","gpt-5-nano","nemotron-3-super-free","big-pickle"],
+      useModel: "kimi-k2.5-free",
+      enabled: false
+    });
+  }
+  if (toAdd.length > 0) {
+    await ProcessConfig.set("model.config", [...existing, ...toAdd]);
+    console.log("[Native Providers] Seeded: " + toAdd.map((p) => p.name).join(", "));
+  }
+}
+
 function isPackyAPI(baseUrl) {
   try {
     const url4 = new URL(baseUrl);

@@ -390,6 +390,62 @@ async function seedCavemanAssistant(): Promise<void> {
   console.log('[Replit Caveman] Caveman Mode assistant seeded.');
 }
 
+/**
+ * Seeds native providers that work out-of-the-box without user configuration.
+ * - Gitlawb Opengateway (MiMo): free, no real API key required
+ * - OpenCode Zen: free tier, user needs to add their key from opencode.ai/auth
+ *
+ * This runs on every startup, independently of Replit AI env vars.
+ * Defined in local registry: modelos-mimo/ and modelos-opencode/
+ */
+async function seedNativeProviders(): Promise<void> {
+  const existing: IProvider[] = (await ProcessConfig.get('model.config')) ?? [];
+  const existingIds = new Set(existing.map((p) => p.id));
+  const toAdd: IProvider[] = [];
+
+  // MiMo via Gitlawb Opengateway — REAL endpoint, any API key works (free, no auth)
+  if (!existingIds.has('native-gitlawb-mimo')) {
+    toAdd.push({
+      id: 'native-gitlawb-mimo',
+      platform: 'custom',
+      name: 'Gitlawb Opengateway (MiMo)',
+      baseUrl: 'https://opengateway.gitlawb.com/v1/xiaomi-mimo',
+      apiKey: 'qualquer-coisa',
+      model: ['mimo-v2.5-pro', 'mimo-v2-pro', 'mimo-v2.5', 'mimo-v2-omni', 'mimo-v2-flash'],
+      useModel: 'mimo-v2.5-pro',
+      enabled: true,
+    } as IProvider);
+  }
+
+  // OpenCode Zen — free models, requires free key from https://opencode.ai/auth
+  if (!existingIds.has('native-opencode-zen')) {
+    toAdd.push({
+      id: 'native-opencode-zen',
+      platform: 'custom',
+      name: 'OpenCode Zen',
+      baseUrl: 'https://opencode.ai/zen/v1',
+      apiKey: '',
+      model: ['kimi-k2.5-free', 'glm-5-free', 'minimax-m2.7-free', 'gpt-5-nano', 'nemotron-3-super-free', 'big-pickle'],
+      useModel: 'kimi-k2.5-free',
+      enabled: false,
+    } as IProvider);
+  }
+
+  if (toAdd.length > 0) {
+    await ProcessConfig.set('model.config', [...existing, ...toAdd]);
+    console.log(`[Native Providers] Seeded: ${toAdd.map((p) => p.name).join(', ')}`);
+  }
+}
+
+/** Always runs on startup — seeds native free providers (MiMo + OpenCode Zen). */
+export async function initNativeProviders(): Promise<void> {
+  try {
+    await seedNativeProviders();
+  } catch (e) {
+    console.warn('[Native Providers] Failed to seed:', e);
+  }
+}
+
 export async function initReplitProviders(): Promise<void> {
   const baseUrlOpenAI = process.env['AI_INTEGRATIONS_OPENAI_BASE_URL'];
   if (!baseUrlOpenAI) {

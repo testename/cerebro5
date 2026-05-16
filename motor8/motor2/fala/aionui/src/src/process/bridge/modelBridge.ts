@@ -1150,7 +1150,8 @@ function isGitlawbOpengateAPI(baseUrl: string): boolean {
   try {
     const url = new URL(baseUrl);
     const hostname = url.hostname.toLowerCase();
-    return hostname === 'api.gitlawb.com' || hostname.endsWith('.gitlawb.com');
+    // Real endpoint: opengateway.gitlawb.com/v1/xiaomi-mimo (no API key needed)
+    return hostname === 'opengateway.gitlawb.com' || hostname.endsWith('.gitlawb.com');
   } catch {
     return false;
   }

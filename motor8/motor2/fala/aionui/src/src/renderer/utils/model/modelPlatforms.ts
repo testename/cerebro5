@@ -226,7 +226,7 @@ export const MODEL_PLATFORMS: PlatformConfig[] = [
     value: 'Gitlawb-Opengateway',
     logo: GitlawbLogo,
     platform: 'custom',
-    baseUrl: 'https://api.gitlawb.com/v1',
+    baseUrl: 'https://opengateway.gitlawb.com/v1/xiaomi-mimo',
   },
   {
     name: 'OpenCode Zen',

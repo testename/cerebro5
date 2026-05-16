@@ -11,6 +11,27 @@ env = { "CI" = "true" }
 [workflows]
 runButton = "Project"
 
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "AionUI"
+
+[[workflows.workflow]]
+name = "AionUI"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "PORT=8081 bash motor8/motor2/fala/aionui/start-dev.sh"
+waitForPort = 8081
+
+[workflows.workflow.metadata]
+outputType = "webview"
+
 [agent]
 stack = "PNPM_WORKSPACE"
 expertMode = true
@@ -26,4 +47,3 @@ externalPort = 8080
 [[ports]]
 localPort = 8081
 externalPort = 80
-exposeLocalhost = true
