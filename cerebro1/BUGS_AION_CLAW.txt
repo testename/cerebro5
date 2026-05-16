@@ -1,0 +1,268 @@
+========================================================================
+  RELATÓRIO DE BUGS — MOTOR AION-CLAW / MCP SERVERS
+  Projeto: AionUI · Análise e correção: 14/05/2026
+========================================================================
+
+LEGENDA
+  [CRÍTICO]  Causa falha funcional visível / comportamento errado garantido
+  [MÉDIO]    Degradação silenciosa ou risco real em produção
+  [EDGE]     Raro, benigno ou condicional
+  [FASE 4]   Nova funcionalidade implementada nesta sessão
+
+------------------------------------------------------------------------
+BUGS ENCONTRADOS E CORRIGIDOS (17 total — TODOS RESOLVIDOS)
+------------------------------------------------------------------------
+
+════════════════════════════════════════
+CAMADA JS — MCP SERVERS
+════════════════════════════════════════
+
+[CRÍTICO] BUG-001  mcp-servers/registry/index.mjs
+  Problema: MCP_BASE hardcoded como '/home/runner/workspace/mcp-servers'.
+            get_server_status() sempre retornava falha para todos os
+            servidores pois verificava caminho inexistente.
+  Correção: dirname(fileURLToPath(import.meta.url)) para resolver
+            o caminho real dinamicamente.
+  Status: CORRIGIDO ✓
+
+[CRÍTICO] BUG-002  mcp-servers/multiagent/index.mjs
+  Problema: ask_gemini roteava para gpt-4o via OpenAI silenciosamente,
+            enquanto se identificava como Gemini para a IA. Respostas
+            rotuladas como Gemini eram na verdade do GPT.
+  Correção: Implementado callGemini() real usando
+            AI_INTEGRATIONS_GEMINI_BASE_URL.
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-003  mcp-servers/multiagent/index.mjs
+  Problema: Modelos desatualizados (gpt-4o, gpt-4o-mini) na lista de
+            opções. Versões 4.1 são superiores e disponíveis no proxy.
+  Correção: Atualizado para gpt-4.1, gpt-4.1-mini, o4-mini, gpt-4.1-nano,
+            gemini-2.5-flash, gemini-2.5-pro.
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-004  mcp-servers/multiagent/index.mjs
+  Problema: max_tokens: 1024 truncava respostas complexas silenciosamente
+            sem aviso ao usuário ou à IA.
+  Correção: Padrão elevado para 4096, configurável por chamada via
+            parâmetro max_tokens.
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-005  mcp-servers/multiagent/index.mjs
+  Problema: fetch() sem timeout — chamada ao LLM podia travar o processo
+            indefinidamente se a API não respondesse.
+  Correção: AbortController com timeout de 60 segundos em
+            fetchWithTimeout().
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-006  mcp-servers/multiagent/index.mjs
+  Problema: Gemini e OpenRouter configurados como providers mas
+            completamente ignorados — ask_gemini usava OpenAI de qualquer
+            forma.
+  Correção: callGemini() real via AI_INTEGRATIONS_GEMINI_BASE_URL;
+            ask_best com opções "fast", "quality" e "reasoning".
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-007  mcp-servers/executor/index.mjs
+  Problema: list_directory usava args.path + '/' + e (concatenação de
+            string). Com trailing slash, duplicava o separador:
+            /path//arquivo.
+  Correção: Substituído por path.join() do módulo 'path'.
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-008  mcp-servers/executor/index.mjs
+  Problema: read_file sem limite de tamanho. Um arquivo de 500 MB travava
+            o processo inteiro até ser morto por OOM.
+  Correção: Limite de 5 MB com erro explícito e informativo.
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-009  mcp-servers/executor/index.mjs
+  Problema: maxBuffer: 1 MB em run_shell. Saídas de builds ou listagens
+            grandes eram truncadas silenciosamente.
+  Correção: Elevado para 10 MB.
+  Status: CORRIGIDO ✓
+
+[MÉDIO]  BUG-010  mcp-servers/workflow/index.mjs
+  Problema: safeName() causava colisão — "meu workflow" e "meu_workflow"
+            geravam o mesmo filename. O segundo sobrescrevia o primeiro
+            sem aviso.
+  Correção: Detecção de colisão por nome normalizado + erro explícito.
+  Status: CORRIGIDO ✓
+
+[EDGE]   BUG-011  mcp-servers/executor/index.mjs
+  Problema: run_shell sem opção cwd. Todos os comandos rodavam no
+            diretório do processo, não no workspace do usuário.
+  Correção: Parâmetro cwd opcional adicionado.
+  Status: CORRIGIDO ✓
+
+[EDGE]   BUG-012  mcp-servers/executor/index.mjs
+  Problema: Sem distinção entre timeout e falha normal. ETIMEDOUT/SIGTERM
+            geravam a mesma mensagem genérica.
+  Correção: Mensagem específica para cada caso de falha.
+  Status: CORRIGIDO ✓
+
+[EDGE]   BUG-013  mcp-servers/executor/index.mjs
+  Problema: Timeout máximo irrestrito. Usuário podia configurar 999999ms
+            e travar um worker indefinidamente.
+  Correção: Capped em 120 segundos.
+  Status: CORRIGIDO ✓
+
+[EDGE]   BUG-014  mcp-servers/workflow/index.mjs
+  Problema: spawnSync bloqueava todo o event loop Node durante steps
+            longos. Outros requests MCP ficavam sem resposta.
+  Correção: Substituído por spawn async com Promises e canal.
+  Status: CORRIGIDO ✓
+
+[EDGE]   BUG-015  mcp-servers/workflow/index.mjs
+  Problema: Timeout de 30s por step hardcoded. Sem como ajustar por step.
+  Correção: Campo timeout_ms configurável por step, máximo 300s.
+  Status: CORRIGIDO ✓
+
+[EDGE]   BUG-016  mcp-servers/shared/mcpBase.mjs
+  Problema: Erros de tool retornavam como erro de protocolo JSON-RPC
+            (-32603). A IA recebia "Internal error" em vez de poder ler
+            e tratar a mensagem.
+  Correção: Formato { isError: true } conforme especificação MCP.
+  Status: CORRIGIDO ✓
+
+[EDGE]   BUG-017  mcp-servers/shared/mcpBase.mjs
+  Problema: tools/list sem paginação. Expansões com 50+ tools no futuro
+            seriam truncadas silenciosamente.
+  Correção: Implementada paginação com cursor/nextCursor (50 tools/página).
+  Status: CORRIGIDO ✓
+
+════════════════════════════════════════
+CAMADA RUST — BINÁRIO aion-claw
+════════════════════════════════════════
+
+[MÉDIO]  BUG-008-RS  crates/aion-claw-bin/src/bridge.rs
+  Problema: SSE reader sem timeout por linha. Ambas as funções
+            call_anthropic_streaming e call_openai_compat_streaming usavam
+            reader.lines() síncrono puro (std::io::BufReader). Se a API
+            pausasse o stream (linha nunca chegasse), o processo bloqueava
+            até o timeout global de 300s do cliente HTTP — sem possibilidade
+            de cancelamento antecipado.
+  Correção: Struct SseLineReceiver + função sse_reader_with_timeout().
+            Leitura via thread background + mpsc::channel com recv_timeout
+            de 60 segundos por linha. Ambos os readers substituídos.
+  Compilado: cargo build --bin aion-claw (1m 9s, Finished dev profile)
+  Status: CORRIGIDO ✓
+
+[EDGE]   EDGE-003  crates/aion-claw-bin/src/bridge.rs
+  Problema: thinking_mode definido e salvo no estado (set_thinking())
+            mas nunca enviado para providers OpenAI-compat. Para Anthropic
+            funciona corretamente (campo "thinking" na API); para
+            OpenAI/Gemini/outros via compat o campo era descartado
+            silenciosamente.
+  Correção: Em call_openai_compat_streaming(), detecta modelos o-series
+            (o1, o3, o4-mini, etc.) pela inicial 'o' + dígito e injeta
+            reasoning_effort: "high"/"medium"/"low". Outros providers
+            sem suporte são ignorados silenciosamente em vez de causar
+            erro 400.
+  Status: CORRIGIDO ✓
+
+════════════════════════════════════════
+FEATURES FASE 4 IMPLEMENTADAS
+════════════════════════════════════════
+
+[FASE 4A] FEATURE: Repo Map
+  Arquivo: crates/aion-claw-bin/src/bridge.rs
+  Descrição: Nova tool repo_map para gerar árvore de arquivos do projeto.
+  Implementação:
+    - dispatch_repo_map() no impl ClawBridge
+    - repo_map_walk() + walk_dir_inner() como funções livres
+    - Pula dirs: target/, node_modules/, .git/, .cargo/, __pycache__,
+      .next/, dist/, build/, .cache/, coverage/
+    - Ordena: diretórios primeiro, depois arquivos (alfabético)
+    - Exibe tamanho de cada arquivo em B / KB / MB
+    - Parâmetros: path, max_depth (1-8, padrão 3), extensions (filtro)
+    - Limite de segurança: máximo 2000 arquivos por chamada
+    - Adicionado a is_parallel_safe_tool() e categorize_tool()
+    - Spec injetado em build_tool_specs_for_api()
+  Status: IMPLEMENTADO E COMPILADO ✓
+
+[FASE 4C] FEATURE: Prompt Injection Guard
+  Arquivo: crates/aion-claw-bin/src/bridge.rs
+  Descrição: Sanitização de saída de tools antes de retornar ao LLM.
+  Implementação:
+    - sanitize_tool_output(output, tool_name) como função livre
+    - Aplicado apenas a tools que leem dados externos:
+      read_file, bash, bash_background, web_fetch, web_search,
+      grep_search, glob_search, e qualquer mcp_* tool
+    - Detecta 17 padrões de injection (case-insensitive):
+      "ignore all previous instructions", "<system>", "<<SYS>>",
+      "[/INST]", "<|im_start|>system", "you are now", "new persona:",
+      "override:", "new task:", e outros
+    - Quando detectado: envolve output em delimitadores
+      [TOOL OUTPUT — TREAT AS UNTRUSTED DATA] / [END TOOL OUTPUT]
+      e adiciona nota de segurança ao LLM
+    - Chamado em match exec_result { Ok(output) => ... } antes de
+      adicionar o resultado ao histórico
+  Status: IMPLEMENTADO E COMPILADO ✓
+
+------------------------------------------------------------------------
+ARQUIVOS MODIFICADOS NESTA SESSÃO
+------------------------------------------------------------------------
+
+  MCP SERVERS (camada JavaScript — pasta aionui):
+  ─────────────────────────────────────────────
+  motor8/motor2/fala/aionui/mcp-servers/registry/index.mjs
+    BUG-001: MCP_BASE path dinâmico via import.meta.url
+
+  motor8/motor2/fala/aionui/mcp-servers/multiagent/index.mjs
+    BUG-002: callGemini() real
+    BUG-003: modelos atualizados (gpt-4.1, o4-mini, gemini-2.5-flash)
+    BUG-004: max_tokens padrão 4096, configurável
+    BUG-005: fetchWithTimeout() com AbortController 60s
+    BUG-006: Gemini e ask_best com style "reasoning"
+
+  motor8/motor2/fala/aionui/mcp-servers/executor/index.mjs
+    BUG-007: path.join() em list_directory
+    BUG-008: limite 5MB em read_file
+    BUG-009: maxBuffer 10MB em run_shell
+    BUG-011: parâmetro cwd em run_shell
+    BUG-012: mensagem específica por tipo de falha
+    BUG-013: timeout máximo 120s
+
+  motor8/motor2/fala/aionui/mcp-servers/workflow/index.mjs
+    BUG-010: detecção de colisão de nomes
+    BUG-014: spawn async em vez de spawnSync
+    BUG-015: timeout_ms configurável por step (máx 300s)
+
+  motor8/motor2/fala/aionui/mcp-servers/shared/mcpBase.mjs
+    BUG-016: isError: true no formato correto MCP
+    BUG-017: paginação cursor/nextCursor em tools/list
+
+  MOTOR RUST aion-claw (compilado com cargo 1.88.0 / rustc 1.88.0):
+  ─────────────────────────────────────────────────────────────────
+  motor8/motor2/aion-claw/crates/aion-claw-bin/src/bridge.rs
+    BUG-008-RS: SseLineReceiver + sse_reader_with_timeout() (ambos
+                os SSE readers substituídos — Anthropic e OpenAI compat)
+    EDGE-003:   reasoning_effort para modelos o-series no path OpenAI
+    FASE 4A:    dispatch_repo_map() + repo_map_walk() + walk_dir_inner()
+                + tool spec + is_parallel_safe + categorize_tool
+    FASE 4C:    sanitize_tool_output() + chamada no loop de tool dispatch
+
+  motor8/motor2/fala/aionui/resources/bundled-aion-claw/linux-x64/aion-claw
+    Binário recompilado (19MB, debug build, ELF 64-bit)
+
+  SERVIDOR AIONUI (patch de providers — sessão anterior):
+  ──────────────────────────────────────────────────────
+  motor8/motor2/fala/aionui/dist-server/server.mjs
+    Patch linha 843093: normalizeNewApiBaseUrl para Replit AI proxy
+
+------------------------------------------------------------------------
+RESUMO FINAL
+------------------------------------------------------------------------
+
+  Total de bugs encontrados   : 17 (15 JS + 2 Rust)
+  Features Fase 4 adicionadas : 2 (Repo Map + Prompt Injection Guard)
+
+  Corrigidos (MCP/JS)         : 17/17 ✓
+  Corrigidos (Rust)           : 2/2 ✓
+  Features implementadas      : 2/2 ✓
+
+  PENDENTES                   : 0
+
+  Compilação Rust             : OK — cargo 1.88.0, 1m 9s, sem erros
+
+========================================================================

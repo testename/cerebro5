@@ -1,0 +1,45 @@
+{
+  "_comment": "GAP-010: Pre-configured MCP servers for AionUI. Drop additional MCP servers here. Each entry is merged into the active MCP config.",
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"],
+      "description": "Browser automation via Playwright. Supports navigate, click, fill, screenshot, evaluate JS in browser context.",
+      "autoStart": false,
+      "_install": "npm install -g @playwright/mcp  (or bun add -g @playwright/mcp)",
+      "_note": "Requires Playwright browsers: npx playwright install chromium"
+    },
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "description": "Standard MCP filesystem server. Alternative to executor-mcp for file operations.",
+      "autoStart": false
+    },
+    "postgres": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "${DATABASE_URL}"],
+      "description": "PostgreSQL MCP server. Set DATABASE_URL env var to your connection string.",
+      "autoStart": false,
+      "_note": "Set DATABASE_URL=postgresql://user:pass@host:5432/db"
+    },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
+      },
+      "description": "GitHub MCP server for repos, issues, PRs, code search.",
+      "autoStart": false,
+      "_note": "Set GITHUB_TOKEN env var"
+    },
+    "brave-search": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+      "env": {
+        "BRAVE_API_KEY": "${BRAVE_API_KEY}"
+      },
+      "description": "Brave Search MCP server for web search.",
+      "autoStart": false
+    }
+  }
+}

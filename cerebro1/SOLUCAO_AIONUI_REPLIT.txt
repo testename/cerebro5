@@ -1,0 +1,284 @@
+================================================================================
+  AIONUI NO REPLIT — CAUSA RAIZ, SOLUÇÃO E GUIA PARA OUTROS USUÁRIOS
+  Data: Maio 2026
+================================================================================
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+CONTEXTO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+O AionUI é uma interface de agentes de IA que usa um motor chamado "aion-claw"
+(binário Rust compilado em bin/aionrs). Ele se comunica com providers de IA
+(OpenAI, Anthropic, Gemini, OpenRouter) via APIs.
+
+No Replit, as integrações de IA são servidas via proxy interno (modelfarm):
+  http://localhost:1106/modelfarm/openai/...
+  http://localhost:1106/modelfarm/anthropic/...
+  http://localhost:1106/modelfarm/gemini/...
+  http://localhost:1106/modelfarm/openrouter/...
+
+O erro que aparecia:
+  OpenAI API error 400 Bad Request:
+  {"error": {"code": "INVALID_ENDPOINT",
+             "message": "Endpoint: 'POST /v1/chat/completions' is not supported."}}
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+CAUSA RAIZ #1 — DIFERENÇA DE CAMINHOS ENTRE PROVIDERS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+A pista veio de uma observação chave do usuário:
+  "POR QUE O ANTHROPIC FUNCIONA SE FOI FEITO COM O MESMO COMANDO?"
+
+Isso levou à descoberta da assimetria:
+
+  Provider Anthropic:
+    Binary chama: {baseUrl}/v1/messages
+    URL final:    http://localhost:1106/modelfarm/anthropic/v1/messages
+    Resultado:    HTTP 200 ✅  (modelfarm Anthropic SUPORTA /v1/messages)
+
+  Provider OpenAI:
+    Binary chama: {baseUrl}/v1/chat/completions
+    URL final:    http://localhost:1106/modelfarm/openai/v1/chat/completions
+    Resultado:    INVALID_ENDPOINT ❌
+
+  OpenAI SEM /v1:
+    URL correta:  http://localhost:1106/modelfarm/openai/chat/completions
+    Resultado:    HTTP 200 ✅
+
+CONCLUSÃO: O modelfarm OpenAI do Replit serve chat em /chat/completions
+(sem prefixo /v1), enquanto o modelfarm Anthropic serve em /v1/messages
+(com prefixo /v1). O binary Rust adiciona /v1 hardcoded para OpenAI,
+causando o erro.
+
+O código responsável está em dist-server/server.mjs — função buildSpawnConfig:
+
+  case "openai":
+    args.push("--base-url", stripTrailingV1(baseUrl));
+    // Binary Rust então constrói: baseUrl + "/v1/chat/completions"  ← ERRADO
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+CAUSA RAIZ #2 — SCHEMA INVÁLIDO DA TOOL "StructuredOutput"
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Mesmo após corrigir o caminho /v1, surgiu outro erro:
+
+  OpenAI API error 400: "Invalid schema for function 'StructuredOutput':
+  In context=(), object schema missing properties."
+
+O binary Rust inclui uma tool interna chamada "StructuredOutput" em TODA
+requisição ao OpenAI. O schema dela é enviado como:
+
+  {"type": "object"}   ← INVÁLIDO: falta o campo "properties"
+
+O modelfarm OpenAI do Replit é mais estrito que a API oficial e rejeita
+schemas do tipo object sem a chave "properties" definida.
+
+Isso não afeta o Anthropic porque o Anthropic usa um formato diferente
+para tools (não JSON Schema) e não tem esse problema.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+SOLUÇÃO APLICADA — DUAS CORREÇÕES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+── CORREÇÃO 1: Patch na função buildProjectConfig (dist-server/server.mjs) ──
+
+O AionUI suporta overrides via arquivo .aionrs.toml no workspace. A função
+buildProjectConfig já usava isso para Gemini (api_path = "/chat/completions").
+Bastou adicionar a mesma lógica para URLs localhost/modelfarm:
+
+  ANTES:
+    function buildProjectConfig(model, provider) {
+      if (provider !== "openai") return "";
+      const overrides = [];
+      if (model.platform === "gemini") {
+        overrides.push('api_path = "/chat/completions"');
+      }
+      ...
+    }
+
+  DEPOIS (adicionado):
+    const baseUrl = model.baseUrl || "";
+    if (baseUrl && (baseUrl.includes("localhost") ||
+                    baseUrl.includes("127.0.0.1") ||
+                    baseUrl.includes("modelfarm"))) {
+      if (!overrides.includes('api_path = "/chat/completions"')) {
+        overrides.push('api_path = "/chat/completions"');
+      }
+    }
+
+  Isso gera um .aionrs.toml com:
+    [providers.openai.compat]
+    api_path = "/chat/completions"
+
+  O binary Rust lê esse arquivo e usa /chat/completions em vez de /v1/chat/completions.
+
+── CORREÇÃO 2: Proxy local (openai-proxy.mjs) ──
+
+Um proxy Bun foi criado na porta 3033 que:
+  1. Aceita /chat/completions E /v1/chat/completions (normaliza ambos)
+  2. Corrige schemas de tools com type:object sem properties
+  3. Encaminha ao modelfarm real: http://localhost:1106/modelfarm/openai
+
+O start-dev.sh foi atualizado para:
+  - Salvar a URL real do modelfarm em AI_INTEGRATIONS_OPENAI_BASE_URL_REAL
+  - Sobrescrever AI_INTEGRATIONS_OPENAI_BASE_URL=http://localhost:3033
+  - Iniciar o proxy em background antes do servidor principal
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GUIA PARA QUALQUER USUÁRIO REPLIT COM ESSE PROBLEMA
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Se você usa AionUI (ou qualquer app com o binary aion-claw/aionrs) no Replit
+e enfrenta o erro "INVALID_ENDPOINT: POST /v1/chat/completions not supported",
+siga estes passos:
+
+
+PASSO 1 — Confirme o problema
+───────────────────────────────
+Verifique os endpoints do modelfarm com curl:
+
+  # Isso FALHA (causa do erro):
+  curl -X POST http://localhost:1106/modelfarm/openai/v1/chat/completions \
+    -H "Authorization: Bearer $AI_INTEGRATIONS_OPENAI_API_KEY" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"gpt-4.1-mini","messages":[{"role":"user","content":"hi"}],"max_tokens":1}'
+
+  # Isso FUNCIONA (endpoint correto):
+  curl -X POST http://localhost:1106/modelfarm/openai/chat/completions \
+    -H "Authorization: Bearer $AI_INTEGRATIONS_OPENAI_API_KEY" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"gpt-4.1-mini","messages":[{"role":"user","content":"hi"}],"max_tokens":1}'
+
+Se o primeiro falha com INVALID_ENDPOINT e o segundo funciona, você tem
+o mesmo problema.
+
+
+PASSO 2 — Verifique se seu app usa o binary aionrs
+───────────────────────────────────────────────────
+  ls -la bin/aionrs
+  file bin/aionrs
+
+Se for "ELF" ou "symbolic link" para um binário Rust compilado, a correção
+via .aionrs.toml e proxy se aplica.
+
+
+PASSO 3 — Crie o proxy local
+──────────────────────────────
+Crie o arquivo openai-proxy.mjs na raiz do seu app AionUI:
+
+  (veja o arquivo /home/runner/workspace/motor8/motor2/fala/aionui/openai-proxy.mjs
+   para o código completo — é um proxy Bun de ~80 linhas)
+
+O proxy deve:
+  - Escutar em uma porta livre (ex: 3033)
+  - Ler AI_INTEGRATIONS_OPENAI_BASE_URL_REAL como destino real
+  - Normalizar /v1/chat/completions -> /chat/completions
+  - Adicionar properties: {} em tool schemas com type:object sem properties
+  - Encaminhar a resposta (incluindo streaming SSE)
+
+
+PASSO 4 — Atualize o script de inicialização (start-dev.sh)
+────────────────────────────────────────────────────────────
+  #!/bin/bash
+  AIONUI_DIR="/caminho/para/aionui"
+  cd "$AIONUI_DIR"
+  export PATH="$AIONUI_DIR/bin:$PATH"
+
+  if [ -n "$AI_INTEGRATIONS_OPENAI_BASE_URL" ]; then
+    export AI_INTEGRATIONS_OPENAI_BASE_URL_REAL="$AI_INTEGRATIONS_OPENAI_BASE_URL"
+    export AI_INTEGRATIONS_OPENAI_BASE_URL="http://localhost:3033"
+    bun "$AIONUI_DIR/openai-proxy.mjs" &
+    sleep 1
+  fi
+
+  ALLOW_REMOTE=true PORT="${PORT:-3000}" NODE_ENV=production bun dist-server/server.mjs
+
+
+PASSO 5 — Patch no server.mjs (buildProjectConfig)
+────────────────────────────────────────────────────
+Encontre a função buildProjectConfig no dist-server/server.mjs:
+
+  grep -n "function buildProjectConfig" dist-server/server.mjs
+
+Use Python para aplicar o patch (o arquivo é muito grande para editores normais):
+
+  python3 << 'EOF'
+  path = "dist-server/server.mjs"
+  old = '''  const baseUrl = model.baseUrl || "";
+    if (baseUrl && isOpenAIHost(baseUrl)) {'''
+  new = '''  const baseUrl = model.baseUrl || "";
+    if (baseUrl && (baseUrl.includes("localhost") || baseUrl.includes("127.0.0.1") || baseUrl.includes("modelfarm"))) {
+      if (!overrides.includes('api_path = "/chat/completions"')) {
+        overrides.push('api_path = "/chat/completions"');
+      }
+    }
+    if (baseUrl && isOpenAIHost(baseUrl)) {'''
+  with open(path) as f: content = f.read()
+  if old in content:
+      with open(path, 'w') as f: f.write(content.replace(old, new, 1))
+      print("OK")
+  EOF
+
+  Reinicie o servidor após o patch.
+
+
+PASSO 6 — Verifique as integrações de IA
+──────────────────────────────────────────
+No Replit, adicione as 4 integrações via painel de Secrets/Integrations:
+  - OpenAI         → define AI_INTEGRATIONS_OPENAI_BASE_URL e _API_KEY
+  - Anthropic      → define AI_INTEGRATIONS_ANTHROPIC_BASE_URL e _API_KEY
+  - Gemini         → define AI_INTEGRATIONS_GEMINI_BASE_URL e _API_KEY
+  - OpenRouter     → define AI_INTEGRATIONS_OPENROUTER_BASE_URL e _API_KEY
+
+Essas variáveis são injetadas automaticamente pelo Replit ao iniciar.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+RESUMO TÉCNICO — POR QUE ISSO ACONTECE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+O modelfarm do Replit NÃO é uma implementação 1:1 da API OpenAI oficial.
+Ele tem dois comportamentos que diferem do padrão:
+
+  1. CAMINHO: usa /chat/completions (sem /v1)
+     API oficial OpenAI usa: https://api.openai.com/v1/chat/completions
+     Modelfarm Replit usa:   http://localhost:1106/modelfarm/openai/chat/completions
+
+  2. SCHEMA ESTRITO: rejeita {"type": "object"} sem "properties"
+     API oficial OpenAI: aceita este schema leniente
+     Modelfarm Replit:   rejeita com invalid_function_parameters
+
+  Por contraste, o modelfarm Anthropic USA /v1/messages (com /v1),
+  o que explica por que Anthropic funciona sem proxy mas OpenAI não.
+
+O binary aion-claw foi desenvolvido para a API OpenAI padrão (com /v1),
+portanto precisa de adaptação para o ambiente modelfarm do Replit.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ARQUIVOS MODIFICADOS NESTE PROJETO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  motor8/motor2/fala/aionui/dist-server/server.mjs
+    → Patch em buildProjectConfig para gerar api_path = "/chat/completions"
+      quando baseUrl contém localhost/127.0.0.1/modelfarm
+
+  motor8/motor2/fala/aionui/openai-proxy.mjs   (NOVO)
+    → Proxy Bun na porta 3033
+    → Normaliza caminhos /v1/chat/completions → /chat/completions
+    → Corrige schemas type:object sem properties
+    → Encaminha ao modelfarm real
+
+  motor8/motor2/fala/aionui/start-dev.sh
+    → Inicia o proxy em background antes do AionUI
+    → Redireciona AI_INTEGRATIONS_OPENAI_BASE_URL para o proxy
+
+  motor8/motor2/fala/aionui/mcp-servers/multiagent/index.mjs
+    → Reescrito para usar OpenAI SDK e Anthropic SDK
+      em vez de fetch manual com /v1 hardcoded
+
+================================================================================

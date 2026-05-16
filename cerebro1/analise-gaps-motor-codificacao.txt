@@ -1,0 +1,416 @@
+================================================================
+ANÁLISE PROFUNDA — GAPS DO MOTOR aion-claw PARA CODIFICAÇÃO
+Data: Maio 2026
+Metodologia: Leitura direta de código-fonte (357k+ chars analisados)
+Última atualização de status: Sessão de implementação completa — Maio 2026
+================================================================
+
+Legenda de prioridade:
+  [CRÍTICO]  Bugs/ausências que causam falhas silenciosas ou degradam
+             qualidade de forma significativa
+  [ALTO]     Funcionalidades que os melhores agentes têm e que aumentariam
+             muito a taxa de sucesso em tarefas reais
+  [MÉDIO]    Melhorias importantes mas não bloqueantes
+  [BAIXO]    Otimizações / nice-to-have
+
+Legenda de status:
+  DONE         Implementado nesta sessão
+  DONE-PREV    Implementado em sessão anterior
+  PARTIAL      Parcialmente implementado (ver notas)
+  DEFERRED     Não implementado — muito complexo para esta sessão
+  DOCUMENTED   Env vars/estrutura documentados, implementação full pendente
+
+
+================================================================
+SEÇÃO 1 — O QUE JÁ ESTÁ IMPLEMENTADO (baseline)
+================================================================
+
+TOOLS (53 ferramentas registradas):
+  Arquivo:      bash, read_file, write_file, edit_file, glob_search, grep_search
+  Web:          WebFetch, WebSearch
+  Agentes:      TaskCreate/Get/List/Stop/Update/Output (6)
+  Workers:      WorkerCreate/Get/Observe/ResolveTrust/AwaitReady/
+                SendPrompt/Restart/Terminate/ObserveCompletion (9)
+  Time/Team:    TeamCreate/Delete, CronCreate/Delete/List
+  LSP:          Diagnostics, Hover, Definition, References,
+                Completion, Symbols, Format
+  MCP:          ListMcpResources, ReadMcpResource, McpAuth, MCP, RemoteTrigger
+  Produtividade:TodoWrite, Skill, Agent, ToolSearch, NotebookEdit,
+                Sleep, SendUserMessage, Config
+  Modos:        EnterPlanMode, ExitPlanMode, StructuredOutput,
+                REPL, PowerShell, AskUserQuestion
+
+PROVIDERS:
+  - Anthropic (API key + Bearer token + OAuth PKCE)
+  - OpenAI-compat: OpenAI, xAI (Grok), DashScope (Qwen/Alibaba)
+  - Gemini: via multiagent MCP (native API /models/{model}:generateContent)
+
+MCP TRANSPORTS:
+  - stdio: completo com reconexão automática (BUG-011 resolvido)
+  - HTTP/Streamable: session_id, paginação nextCursor, retry 5xx,
+    OAuth PKCE, header accept correto
+  - Prompts: list_prompts/get_prompt implementados em stdio e HTTP (GAP-020 DONE)
+
+INFRAESTRUTURA:
+  - Session persistence: JSONL com escrita atômica, versionamento
+  - Context compaction: 800K chars threshold, 40 msgs kept (dobrado de 20)
+  - Tool output truncation: 50K chars max (GAP-003 DONE)
+  - BranchLock: detecção de colisões entre workers no mesmo branch
+  - GreenContract: 4 níveis, PolicyEngine, RecoveryRecipes
+  - Worker boot state machine: trust gates, prompt misdelivery, recovery
+  - Analytics: estatísticas de uso por tool por sessão
+  - Plan Mode: separação de planejamento e execução
+
+
+================================================================
+SEÇÃO 2 — BUGS CRÍTICOS
+================================================================
+
+[CRÍTICO] GAP-001 — 19 testes de integração MCP stdio falhando
+  Status: DEFERRED
+  Arquivo: brain/crates/runtime/tests/ (mcp_stdio + mcp_tool_bridge)
+  Problema: Os 19 testes que falham são testes de integração do MCP stdio
+            que requerem spawn de processos externos. Indica bugs reais no
+            pipeline MCP stdio para casos de borda em produção.
+  Motivo do defer: Requer investigação profunda de cada teste com mocks
+                   de processo. Complexidade > 2 dias de trabalho.
+
+[CRÍTICO] GAP-002 — Duas implementações paralelas do loop de conversa
+  Status: DEFERRED
+  Arquivos: bridge.rs (148k chars) E brain/crates/runtime/src/conversation.rs (63k)
+  Problema: Migração bridge.rs → ConversationRuntime não concluída.
+            Bug fixes no brain não chegam ao bridge.
+  Motivo do defer: Maior refactor do projeto. Estimativa: 2-3 semanas.
+
+[CRÍTICO] GAP-003 — Sem limite de tamanho de output de ferramentas
+  Status: DONE
+  Implementação:
+    - bridge.rs: MAX_TOOL_OUTPUT_CHARS_DEFAULT = 50_000 com truncação após
+      sanitize_tool_output(). Log via eprintln! quando ocorre.
+      Configurável via AION_MAX_TOOL_OUTPUT_CHARS env var.
+    - executor MCP: truncateOutput() em run_shell, read_file, python_repl,
+      sql_query. Mensagem clara de paginação ao LLM.
+    - Testes: 55/55 passando após a mudança.
+
+[CRÍTICO] GAP-004 — SSE stall sem timeout por linha
+  Status: DONE-PREV
+  Implementação: BUG-008-RS — SseLineReceiver com sse_reader_with_timeout().
+                 Ambos Anthropic e OpenAI-compat SSE readers substituídos.
+
+
+================================================================
+SEÇÃO 3 — CAPACIDADES AUSENTES vs. ESTADO DA ARTE
+================================================================
+
+--- SUBCATEGORIA 3.1: MULTIMODALIDADE ---
+
+[CRÍTICO] GAP-005 — Sem suporte a Vision/Imagens
+  Status: DEFERRED
+  Problema: ContentBlock não tem Image. Claude 3.5+, GPT-4o, Gemini têm visão.
+  Motivo do defer: Novos ContentBlock types + mudanças na API request.
+                   Estimativa: 3-5 dias.
+
+[ALTO] GAP-006 — Sem ferramenta de leitura de PDF
+  Status: DEFERRED
+  Motivo do defer: Requer pdfium-render ou lopdf como dependência Cargo.
+
+
+--- SUBCATEGORIA 3.2: FERRAMENTAS DE GIT ---
+
+[ALTO] GAP-007 — Sem ferramentas Git estruturadas
+  Status: DONE
+  Implementação: Novo servidor MCP mcp-servers/git/index.mjs com 8 tools:
+    - git_status:  JSON estruturado com staged/unstaged/untracked/branch/ahead-behind
+    - git_diff:    diff unificado com contexto configurável
+    - git_log:     histórico formatado para LLM (hash|date|author|subject)
+    - git_commit:  stage + commit atômico (arquivos específicos ou -A)
+    - git_push:    push com detecção de conflito upstream (force-with-lease)
+    - git_pr:      criação de PR via gh CLI com título/body/base/draft
+    - git_branch:  listar ou criar branches
+    - git_stash:   push/pop de stash com mensagem opcional
+  Registry v2.0.0 atualizado com git-mcp registrado.
+
+[MÉDIO] GAP-008 — git_context no system prompt é read-only
+  Status: PARTIAL
+  Progresso: git_commit/git_push tools existem no git-mcp.
+             Atualização dinâmica do git_context no bridge ainda pendente.
+  Fix sugerido: Hook pós-tool em bridge.rs para chamar update_git_context()
+               após dispatch de ferramentas git.
+
+
+--- SUBCATEGORIA 3.3: EXECUÇÃO E AMBIENTES ---
+
+[ALTO] GAP-009 — REPL sem Python/SQL nativo
+  Status: DONE
+  Implementação:
+    - python_repl: spawn direto de python3 (sem shell), suporta multiline,
+      timeout configurável, output truncado em 50k chars.
+    - sql_query: SQLite via Python, in-memory ou arquivo. Tabela formatada.
+  Testes live: python_repl → math.pi e list comprehension OK.
+               sql_query → "2  hello" com header/separator OK.
+
+[ALTO] GAP-010 — Sem browser automation / computer use
+  Status: DONE
+  Implementação: .mcp-defaults.json com 5 MCPs pré-configurados:
+    - playwright: @playwright/mcp@latest
+    - filesystem: @modelcontextprotocol/server-filesystem
+    - postgres: @modelcontextprotocol/server-postgres
+    - github: @modelcontextprotocol/server-github
+    - brave-search: @modelcontextprotocol/server-brave-search
+  Nota: autoStart: false — usuário instala e ativa conforme necessidade.
+
+[MÉDIO] GAP-011 — Sem ferramenta de query SQL direta
+  Status: DONE
+  Implementação: sql_query no executor MCP (ver GAP-009).
+
+
+--- SUBCATEGORIA 3.4: BUSCA E ANÁLISE DE CÓDIGO ---
+
+[ALTO] GAP-012 — Busca apenas textual (sem AST/semântica)
+  Status: DEFERRED
+  Motivo do defer: Requer tree-sitter dep + bindings. Estimativa: 1 semana.
+
+[MÉDIO] GAP-013 — edit_file é substituição básica de string
+  Status: DEFERRED
+  Motivo do defer: file_ops.rs está no brain crate, não no aion-claw-bin.
+
+
+--- SUBCATEGORIA 3.5: PROVIDERS E MODELOS ---
+
+[ALTO] GAP-014 — Sem suporte nativo a Gemini
+  Status: DONE-PREV
+  Implementação: ask_gemini no multiagent MCP usa API nativa do Gemini:
+    Endpoint: /modelfarm/gemini/models/{model}:generateContent
+    Testado live — retorna respostas reais.
+
+[ALTO] GAP-015 — Sem roteamento dinâmico de modelo
+  Status: DONE
+  Implementação: ask_best no multiagent MCP com detectComplexity():
+    - style="fast"      → gpt-4.1-mini (prompts curtos <500 chars)
+    - style="quality"   → gpt-4.1 (keywords de implementação)
+    - style="reasoning" → o4-mini (analyze, architecture, design, evaluate...)
+    Auto-detect: analisa keywords e comprimento sem que usuário especifique style.
+
+[MÉDIO] GAP-016 — Provider fallback não conectado ao bridge.rs
+  Status: DOCUMENTED
+  Implementação: Env vars documentadas e logging implementado em bridge.rs:
+    AION_FALLBACK_BASE_URL, AION_FALLBACK_API_KEY,
+    AION_FALLBACK_PROVIDER, AION_FALLBACK_MODEL
+  Em 429/503: loga evento com instruções. Auto-failover mid-session requer
+  refactor (bridge.provider precisaria ser mutável em call_api).
+
+[MÉDIO] GAP-017 — Sem controle de thinking budget
+  Status: DONE
+  Implementação:
+    - args.rs: thinking_budget: Option<u32> + --thinking-budget N na CLI.
+    - bridge.rs: ClawBridge::new() lê args.thinking_budget (era None fixo).
+    Testado: aion-claw --thinking-budget 16000 inicia com budget correto.
+
+
+--- SUBCATEGORIA 3.6: CONFIABILIDADE E OBSERVABILIDADE ---
+
+[ALTO] GAP-018 — Summary compression budget muito agressiva
+  Status: DONE
+  Implementação:
+    brain/summary_compression.rs:
+      DEFAULT_MAX_CHARS:      1_200 → 8_000  (+567%)
+      DEFAULT_MAX_LINES:      24    → 60     (+150%)
+      DEFAULT_MAX_LINE_CHARS: 160   → 300    (+88%)
+    bridge.rs:
+      COMPACTION_KEEP_RECENT: 20 → 40 (dobrado)
+      Env var AION_COMPACTION_KEEP_RECENT para override.
+    Testes: 12/12 tests do brain runtime passando.
+
+[ALTO] GAP-019 — Sem telemetria exportável (OpenTelemetry)
+  Status: DEFERRED
+  Motivo do defer: opentelemetry + otlp-exporter como dep Cargo + pipeline.
+                   Estimativa: 3-5 dias.
+
+[MÉDIO] GAP-020 — MCP Prompts não implementados
+  Status: DONE
+  Implementação:
+    mcp_client.rs (McpClientProcess):
+      list_prompts() → Vec<McpPromptInfo> com McpPromptArgument
+      get_prompt() → extrai messages[0].content.text
+      Gracioso: -32601 (method not found) retorna vec vazio.
+    mcp_client.rs (McpHttpClient):
+      Mesmas methods via HTTP POST.
+    mcpBase.mjs (JS):
+      prompts/list + prompts/get handlers com paginação e template rendering.
+      capabilities: { prompts: {} } no initialize response.
+  Teste: executor MCP prompts/list → {prompts:[]} OK.
+
+[MÉDIO] GAP-021 — MCP Resource subscriptions ausentes
+  Status: DEFERRED
+  Motivo do defer: subscription loop + event dispatcher assíncrono.
+
+[MÉDIO] GAP-022 — MCP WebSocket transport ausente
+  Status: DEFERRED
+  Motivo do defer: tungstenite dep + nova variante no enum McpSession.
+
+[BAIXO] GAP-023 — Sem file watcher reativo
+  Status: DEFERRED
+  Motivo do defer: notify crate.
+
+[BAIXO] GAP-024 — Sem integração com OpenAI Responses API
+  Status: DEFERRED
+  Motivo do defer: API ainda em preview com mudanças frequentes.
+
+
+================================================================
+SEÇÃO 4 — RESUMO STATUS FINAL (desta sessão)
+================================================================
+
+DONE (implementado nesta sessão):
+  GAP-003  Limite output 50k chars (bridge.rs + executor MCP)
+  GAP-007  Git tools estruturados (8 tools, novo git-mcp server)
+  GAP-009  REPL Python/SQL (python_repl + sql_query no executor MCP)
+  GAP-010  Browser automation config (.mcp-defaults.json com Playwright)
+  GAP-011  SQL tool (sql_query no executor MCP)
+  GAP-015  Model routing (ask_best com detectComplexity())
+  GAP-017  Thinking budget CLI (--thinking-budget N, args.rs + bridge.rs)
+  GAP-018  Summary compression 8k chars, 60 linhas, 40 msgs kept
+  GAP-020  MCP Prompts (list_prompts/get_prompt stdio+HTTP+JS)
+
+DONE-PREV (sessões anteriores):
+  GAP-004  SSE stall timeout (BUG-008-RS)
+  GAP-014  Gemini nativo (multiagent MCP)
+
+PARTIAL:
+  GAP-008  git_context dinâmico (tools existem, hook pós-commit pendente)
+
+DOCUMENTED:
+  GAP-016  Provider fallback (env vars + logging, auto-failover pendente)
+
+DEFERRED (muito complexo para esta sessão):
+  GAP-001  19 testes MCP stdio (investigação profunda necessária)
+  GAP-002  Duas implementações do loop (refactor 2-3 semanas)
+  GAP-005  Vision/Imagens (novos ContentBlock types)
+  GAP-006  PDF reading (lopdf dep)
+  GAP-012  Busca AST (tree-sitter dep)
+  GAP-013  edit_file conflito (brain crate)
+  GAP-019  OpenTelemetry (infra grande)
+  GAP-021  MCP Resource subscriptions
+  GAP-022  MCP WebSocket
+  GAP-023  File watcher (notify crate)
+  GAP-024  OpenAI Responses API (em preview)
+
+
+================================================================
+SEÇÃO 5 — COMPARAÇÃO COM ESTADO DA ARTE (atualizada)
+================================================================
+
+FUNCIONALIDADE              aion-claw   Claude Code   Codex   Kiro
+─────────────────────────────────────────────────────────────────
+Ferramentas de arquivo      OK          OK            OK      OK
+Busca textual (grep)        OK          OK            OK      OK
+LSP completo                OK          OK            OK      OK
+MCP stdio                   OK*         OK            OK      OK
+MCP HTTP/Streamable         OK          OK            --      --
+MCP Prompts                 OK          OK            --      --
+Multi-provider LLM          OK          --            --      --
+Worker/Multi-agente         OK          OK            OK      OK
+Plan Mode                   OK          OK            --      OK
+Thinking budget control     OK          OK            --      --
+Tool output truncation      OK          OK            OK      OK
+Model routing automático    OK          --            OK      --
+Git tools estruturados      OK          partial       OK      OK
+Browser automation (config) OK          partial       OK      --
+REPL Python                 OK          OK            OK      OK
+SQL tool nativo             OK          --            OK      --
+Gemini nativo (MCP)         OK          --            --      --
+Vision / Imagens            --          OK            OK      OK
+PDF reading nativo          --          --            OK      --
+Telemetria OTLP             --          --            OK      --
+Busca semântica AST         --          --            partial OK
+
+* 19 testes falhando no brain/tests/
+
+
+================================================================
+SEÇÃO 6 — ARQUIVOS MODIFICADOS NESTA SESSÃO
+================================================================
+
+RUST (aion-claw binary — recompilado e deployado):
+  crates/aion-claw-bin/src/args.rs
+    + thinking_budget: Option<u32> no CliArgs struct
+    + Parsing --thinking-budget N na CLI
+
+  crates/aion-claw-bin/src/bridge.rs
+    + MAX_TOOL_OUTPUT_CHARS_DEFAULT = 50_000 + fn max_tool_output_chars()
+    + Truncação de tool output após sanitize_tool_output()
+    + COMPACTION_KEEP_RECENT: 20 → 40 + AION_COMPACTION_KEEP_RECENT env
+    + thinking_budget wired de args.thinking_budget (era None fixo)
+    + GAP-016 logging: detecta 429/503 com instruções AION_FALLBACK_*
+
+  crates/aion-claw-bin/src/mcp_client.rs
+    + McpPromptInfo e McpPromptArgument structs
+    + McpClientProcess::list_prompts() e get_prompt() (stdio)
+    + McpHttpClient::list_prompts() e get_prompt() (HTTP)
+
+  brain/crates/runtime/src/summary_compression.rs
+    + DEFAULT_MAX_CHARS:     1_200 → 8_000
+    + DEFAULT_MAX_LINES:     24    → 60
+    + DEFAULT_MAX_LINE_CHARS:160   → 300
+
+JS MCP SERVERS:
+  mcp-servers/executor/index.mjs    (v2.0.0)
+    + Truncação de output (50k chars com mensagem de paginação)
+    + Tool python_repl (spawn direto, sem shell, multiline)
+    + Tool sql_query (SQLite via Python, in-memory ou arquivo)
+    + runPythonDirect() sem escape de shell
+
+  mcp-servers/git/index.mjs         (v1.0.0, NOVO)
+    + 8 tools: git_status, git_diff, git_log, git_commit,
+               git_push, git_pr, git_branch, git_stash
+
+  mcp-servers/multiagent/index.mjs  (v3.0.0)
+    + detectComplexity() com routing automático por keywords
+    + ask_best: fast/quality/reasoning auto-routing
+    + Tool ask_parallel para queries simultâneas
+
+  mcp-servers/shared/mcpBase.mjs
+    + prompts/list e prompts/get handlers
+    + capabilities.prompts no initialize response
+
+  mcp-servers/registry/index.mjs    (v2.0.0)
+    + git-mcp registrado com 8 tools e keywords
+    + executor-mcp atualizado com python_repl, sql_query
+
+NOVOS ARQUIVOS:
+  mcp-servers/git/index.mjs     (GAP-007)
+  .mcp-defaults.json            (GAP-010)
+
+BINÁRIO RECOMPILADO:
+  resources/bundled-aion-claw/linux-x64/aion-claw
+  Build: 55s, 0 erros, 15 warnings (todos pre-existentes)
+  Testes: 55/55 aion-claw-bin, 12/12 brain runtime
+
+
+================================================================
+SEÇÃO 7 — GAPS PENDENTES PARA PRÓXIMA SESSÃO
+================================================================
+
+ALTA PRIORIDADE:
+  1. GAP-001: Auditar 19 testes MCP stdio falhando
+  2. GAP-005: Vision — ContentBlock::Image + tool Screenshot
+  3. GAP-008: git_context dinâmico após git_commit/git_push
+  4. GAP-016: Auto-failover de provider (mutar bridge.provider em 429)
+
+MÉDIA PRIORIDADE:
+  5. GAP-012: TreeSitter query para busca semântica
+  6. GAP-013: edit_file com hash de conflito
+  7. GAP-021: MCP Resource subscriptions
+  8. GAP-022: MCP WebSocket transport
+
+BAIXA PRIORIDADE:
+  9. GAP-002: Migração bridge.rs → ConversationRuntime
+  10. GAP-006: PDF reading (lopdf)
+  11. GAP-019: OpenTelemetry OTLP exporter
+  12. GAP-023: File watcher (notify)
+  13. GAP-024: OpenAI Responses API
+
+
+================================================================
+FIM DO DOCUMENTO
+================================================================

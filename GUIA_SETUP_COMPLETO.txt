@@ -1,0 +1,401 @@
+================================================================================
+  AIONUI — GUIA DE SETUP COMPLETO E AUDITADO
+  Versão: 2.0 — Atualizado em 13 de Maio de 2026
+  Base: log.txt (sessão 10/mai) + correções descobertas em 13/mai
+================================================================================
+
+PRÉ-ANÁLISE — BUGS E EDGE CASES DESCOBERTOS (leia antes de tudo)
+================================================================================
+
+PROBLEMA CRÍTICO #1 — start-dev.sh TEM PATH HARDCODED
+  Arquivo: motor8/motor2/fala/aionui/start-dev.sh, linha 2
+  Conteúdo real do arquivo:
+    AIONUI_DIR="/home/runner/workspace/motor8/motor2/fala/aionui"
+  Impacto: O servidor SÓ funciona se o repositório estiver em
+    /home/runner/workspace/ (raiz do workspace Replit)
+  Solução: SEMPRE clonar com "git clone <url> ." (ponto no final)
+
+PROBLEMA CRÍTICO #2 — Workflow do .replit TAMBÉM tem PATH hardcoded
+  Arquivo: .replit, seção [[workflows.workflow]]
+  Impacto: Mesmo que acima — só funciona na raiz do workspace
+  Solução: Mesma — clone sempre na raiz
+
+PROBLEMA CRÍTICO #3 — blueprints addIntegration SUMIRAM após 10/mai/2026
+  O que aconteceu: em 10/mai, addIntegration("blueprint:javascript_openai_ai_integrations")
+    funcionava e configurava um proxy antigo que suportava /v1/chat/completions.
+    Entre 10/mai e 13/mai, a Replit removeu esses blueprints.
+  Impacto: searchIntegrations() retorna vazio — blueprints não existem mais.
+  Solução em 2 partes:
+    PARTE A — Usar setupReplitAIIntegrations() no code_execution (ver Passo 4)
+    PARTE B — Aplicar patch no dist-server/server.mjs (ver Problema #4 abaixo)
+
+PROBLEMA CRÍTICO #4 — Proxy modelfarm não suporta /v1/chat/completions
+  Contexto: setupReplitAIIntegrations() configura BASE_URL para o proxy
+    modelfarm local: http://localhost:1106/modelfarm/openai
+  O que acontecia: a função normalizeNewApiBaseUrl() no server.mjs adicionava /v1
+    ao BASE_URL antes de repassar para o binário Rust (aionrs).
+    O binário então chamava: localhost:1106/modelfarm/openai/v1/chat/completions
+    O proxy rejeita esse path com erro: "Endpoint: 'POST /v1/chat/completions'
+    is not supported."
+  O que o proxy aceita: localhost:1106/modelfarm/openai/chat/completions (sem /v1/)
+  Confirmado via curl:
+    curl -X POST http://localhost:1106/modelfarm/openai/chat/completions → 200 OK
+    curl -X POST http://localhost:1106/modelfarm/openai/v1/chat/completions → 400
+  Solução: Patch em dist-server/server.mjs na função normalizeNewApiBaseUrl,
+    linha após "const rootUrl = ...":
+      if (rootUrl.includes("localhost:1106/modelfarm")) return rootUrl;
+    Efeito: para URLs do modelfarm, a normalização retorna o rootUrl SEM /v1,
+    fazendo o binário chamar /chat/completions (correto).
+  O setup.sh (Passo 3) aplica este patch automaticamente.
+
+PROBLEMA #5 — bun install --no-save causa abort via husky (v1 do setup_real.sh)
+  Solução: bun install (sem --no-save) ou HUSKY=0 bun install
+  O setup.sh atual usa "bun install" simples — funciona corretamente.
+
+PROBLEMA #6 — keytar sempre falha (comportamento esperado, não é erro)
+  Impacto: ZERO — keytar é módulo do Electron Desktop, não do Web Server
+  postinstall.js tem try-catch que captura o erro e continua com exit code 0.
+
+PROBLEMA #7 — pnpm não existe em Replit novo
+  Impacto: ZERO no AionUI principal — workflows de mockup-sandbox/api-server
+    são ferramentas internas de desenvolvimento, não do AionUI.
+  O AionUI usa: bash start-dev.sh (sem pnpm)
+
+PROBLEMA #8 — Banco de dados recriado a cada sessão nova
+  O SQLite fica em: ~/.aionui-server/aionui/aionrs-temp-<UUID>/aionui.db
+  O UUID muda a cada restart → credenciais de admin do ADMIN_CREDENTIALS.txt
+    só funcionam enquanto o banco da sessão onde foram criadas existir.
+  Impacto: senha admin invalida entre sessões diferentes do Replit.
+  Solução: fazer login pela UI na primeira vez — o servidor cria novo admin.
+
+EDGE CASE #1 — out/renderer/ NÃO está no repositório
+  Motivo: gitignored (gerado pelo build)
+  Consequência: sem build, servidor proxia para Vite dev server (não funciona)
+  Solução: bun run build:renderer:web (o setup.sh cuida disso)
+
+EDGE CASE #2 — node_modules/ NÃO está no repositório
+  Motivo: gitignored
+  Solução: bun install (o setup.sh cuida disso)
+
+================================================================================
+PASSO A PASSO COMPLETO — DO ZERO AO 100% FUNCIONAL (versão 2.0)
+================================================================================
+
+REQUISITO: Um Replit em branco (qualquer tipo — Node.js, Blank, etc.)
+
+--------------------------------------------------------------------------------
+PASSO 1 — CLONAR O REPOSITÓRIO NA RAIZ DO WORKSPACE
+--------------------------------------------------------------------------------
+
+  No Shell do Replit, executar:
+
+    git clone <URL_DO_REPOSITORIO> .
+
+  ATENÇÃO: O ponto "." no final é OBRIGATÓRIO.
+  Sem ele, cria subdiretório e start-dev.sh quebra (PATH hardcoded).
+
+  Verificar que deu certo:
+    ls motor8/motor2/fala/aionui/
+    → deve mostrar: bin/ dist-server/ mcp-servers/ package.json start-dev.sh ...
+
+--------------------------------------------------------------------------------
+PASSO 2 — VERIFICAR QUE BUN ESTÁ DISPONÍVEL
+--------------------------------------------------------------------------------
+
+  No Shell:
+    bun --version
+
+  Resultado esperado: 1.3.x
+  Se "command not found": o .replit não foi lido. Verifique se clonou na raiz.
+
+--------------------------------------------------------------------------------
+PASSO 3 — RODAR O SCRIPT DE SETUP
+--------------------------------------------------------------------------------
+
+  No Shell:
+    bash motor8/motor2/fala/aionui/setup.sh
+
+  O que o script faz (todos os passos são idempotentes — safe para re-rodar):
+    Passo 1/4 — bun install (pula se node_modules com >100 módulos já existe)
+    Passo 2/4 — bun run build:renderer:web (pula se out/renderer/index.html existe)
+    Passo 3/4 — Aplica patch no dist-server/server.mjs (pula se já aplicado)
+                  Patch: adiciona "if (rootUrl.includes("localhost:1106/modelfarm"))
+                          return rootUrl;" antes do switch em normalizeNewApiBaseUrl
+    Passo 4/4 — Verifica as 8 env vars AI_INTEGRATIONS_* (alerta se faltarem)
+
+  Resultado esperado no final:
+    [setup] ✓ node_modules já existe (1119 módulos) — pulando
+    [setup] ✓ out/renderer já existe — pulando build
+    [setup] ✓ Patch já aplicado — pulando
+    [setup] ✓ Todas as 8 env vars de IA estão configuradas
+    Setup concluído! Para iniciar o servidor:
+      PORT=8081 bash start-dev.sh
+
+  Se o Passo 4/4 reportar env vars faltando: executar o Passo 4 abaixo ANTES
+  de iniciar o servidor.
+
+  Avisos normais durante bun install (não são erros):
+    ⨯ Package libsecret-1 was not found → keytar (ignorar)
+    Postinstall failed → capturado pelo try-catch (ignorar)
+    Some chunks are larger than 1500 kB → aviso Vite (ignorar)
+
+--------------------------------------------------------------------------------
+PASSO 4 — CONECTAR AS INTEGRAÇÕES DE IA (via Replit Agent / code_execution)
+--------------------------------------------------------------------------------
+
+  ⚠ Os blueprints addIntegration("blueprint:javascript_openai_ai_integrations")
+    NÃO EXISTEM MAIS desde ~13/mai/2026. Usar setupReplitAIIntegrations.
+
+  No chat do Replit Agent, enviar esta mensagem:
+
+  ─────────────────────────────────────────────────────────────────────
+  Leia o GUIA_SETUP_COMPLETO.txt e execute o Passo 4 para deixar o
+  AionUI 100% funcional. O agente vai conectar as 4 integrações de IA
+  (OpenAI, Anthropic, Gemini, OpenRouter) usando setupReplitAIIntegrations
+  e iniciar o workflow AionUI na porta 8081.
+  ─────────────────────────────────────────────────────────────────────
+
+  O que o agente faz:
+    No code_execution (não é shell):
+      await setupReplitAIIntegrations({
+        providerSlug: "openai",
+        providerUrlEnvVarName: "AI_INTEGRATIONS_OPENAI_BASE_URL",
+        providerApiKeyEnvVarName: "AI_INTEGRATIONS_OPENAI_API_KEY"
+      });
+      await setupReplitAIIntegrations({
+        providerSlug: "anthropic",
+        providerUrlEnvVarName: "AI_INTEGRATIONS_ANTHROPIC_BASE_URL",
+        providerApiKeyEnvVarName: "AI_INTEGRATIONS_ANTHROPIC_API_KEY"
+      });
+      await setupReplitAIIntegrations({
+        providerSlug: "gemini",
+        providerUrlEnvVarName: "AI_INTEGRATIONS_GEMINI_BASE_URL",
+        providerApiKeyEnvVarName: "AI_INTEGRATIONS_GEMINI_API_KEY"
+      });
+      await setupReplitAIIntegrations({
+        providerSlug: "openrouter",
+        providerUrlEnvVarName: "AI_INTEGRATIONS_OPENROUTER_BASE_URL",
+        providerApiKeyEnvVarName: "AI_INTEGRATIONS_OPENROUTER_API_KEY"
+      });
+
+  Variáveis injetadas automaticamente:
+    AI_INTEGRATIONS_OPENAI_BASE_URL     = http://localhost:1106/modelfarm/openai
+    AI_INTEGRATIONS_OPENAI_API_KEY      = <token>
+    AI_INTEGRATIONS_ANTHROPIC_BASE_URL  = http://localhost:1106/modelfarm/anthropic
+    AI_INTEGRATIONS_ANTHROPIC_API_KEY   = <token>
+    AI_INTEGRATIONS_GEMINI_BASE_URL     = http://localhost:1106/modelfarm/gemini
+    AI_INTEGRATIONS_GEMINI_API_KEY      = <token>
+    AI_INTEGRATIONS_OPENROUTER_BASE_URL = http://localhost:1106/modelfarm/openrouter
+    AI_INTEGRATIONS_OPENROUTER_API_KEY  = <token>
+
+  ⚠ CRÍTICO: Após setupReplitAIIntegrations, rodar OBRIGATORIAMENTE o setup.sh
+    (ou confirmar que o patch já está aplicado) antes de iniciar o servidor.
+    Sem o patch, OpenAI retorna erro 400 "INVALID_ENDPOINT".
+
+  Configurar e iniciar o workflow AionUI:
+    Comando: PORT=8081 bash /home/runner/workspace/motor8/motor2/fala/aionui/start-dev.sh
+    Porta: 8081 (mapeada para externa 80)
+
+--------------------------------------------------------------------------------
+PASSO 5 — VERIFICAÇÃO REAL
+--------------------------------------------------------------------------------
+
+  VERIFICAÇÃO 1 — Servidor respondendo:
+    curl -o /dev/null -w "%{http_code}" http://localhost:8081/
+    Resultado esperado: 200
+
+  VERIFICAÇÃO 2 — API de auth respondendo:
+    curl http://localhost:8081/api/auth/user
+    Resultado esperado: {"success":false,"error":"Access denied. Please login first."}
+
+  VERIFICAÇÃO 3 — Logs do servidor confirmam providers e MCP:
+    Verificar no console do workflow:
+    [Replit AI] Providers ready: Replit AI · OpenAI, Replit AI · Anthropic,
+                                  Replit AI · Gemini, Replit AI · OpenRouter
+    [Replit MCP] Servers ready: executor-mcp, workflow-mcp,
+                                  multiagent-mcp, registry-mcp
+
+  VERIFICAÇÃO 4 — Proxy OpenAI funciona (confirmar patch):
+    curl -X POST http://localhost:1106/modelfarm/openai/chat/completions \
+      -H "Authorization: Bearer $(printenv AI_INTEGRATIONS_OPENAI_API_KEY)" \
+      -H "Content-Type: application/json" \
+      -d '{"model":"gpt-4.1-mini","messages":[{"role":"user","content":"hi"}],"max_tokens":5}'
+    Resultado esperado: JSON com choices[0].message.content
+
+  VERIFICAÇÃO 5 — IA responde no chat:
+    Abrir o AionUI no browser, criar conversa, enviar "olá"
+    Resultado esperado: resposta do modelo ativo (sem erro INVALID_ENDPOINT)
+
+================================================================================
+ESTADO 100% FUNCIONAL — O QUE DEVE ESTAR ATIVO
+================================================================================
+
+  SERVIDOR:
+    ✅ Bun + Express rodando na porta 8081 (externa: 80)
+    ✅ Frontend React servido de out/renderer/
+    ✅ SQLite criado em ~/.aionui-server/aionui/aionrs-temp-<UUID>/aionui.db
+    ✅ JWT auth funcionando
+    ✅ Patch normalizeNewApiBaseUrl aplicado em dist-server/server.mjs
+
+  PROVEDORES DE IA (4 ativos):
+    ✅ Replit AI · OpenAI
+         Modelos: gpt-4.1, gpt-4.1-mini, gpt-4.1-nano, gpt-4o, o4-mini, o3
+         Default: gpt-4.1
+         Endpoint: localhost:1106/modelfarm/openai/chat/completions (sem /v1/)
+    ✅ Replit AI · Anthropic
+         Modelos: claude-haiku-4-5, claude-sonnet-4-5, claude-opus-4-5
+         Default: claude-haiku-4-5
+         Endpoint: localhost:1106/modelfarm/anthropic/v1/messages
+    ✅ Replit AI · Gemini
+         Modelos: gemini-2.5-flash, gemini-2.5-pro
+         Default: gemini-2.5-flash
+    ✅ Replit AI · OpenRouter
+         Modelos: llama-3.3-70b, grok-3, mistral-large, deepseek-v3 e outros
+         Default: meta-llama/llama-3.3-70b-instruct
+
+  SERVIDORES MCP (15 ferramentas no total):
+    ✅ executor-mcp    → run_shell, read_file, write_file, list_directory
+    ✅ workflow-mcp    → create_workflow, list_workflows, run_workflow, delete_workflow
+    ✅ multiagent-mcp  → ask_openai, ask_anthropic, ask_gemini, ask_best
+    ✅ registry-mcp    → list_all_capabilities, suggest_for_task, get_server_status
+
+  CREDENCIAIS ADMIN:
+    URL:      http://localhost:8081 (externa: porta 80 do Replit)
+    Username: admin
+    Senha:    gerada automaticamente na 1ª execução (ver ADMIN_CREDENTIALS.txt)
+    ⚠ A senha muda entre sessões (banco recriado). Usar sempre a UI para logar.
+
+================================================================================
+SCRIPTS DISPONÍVEIS
+================================================================================
+
+  motor8/motor2/fala/aionui/setup.sh   ← USAR ESTE (versão 2.0, completo)
+    - Instala dependências
+    - Builda o renderer
+    - Aplica patch do normalizeNewApiBaseUrl
+    - Verifica env vars de IA
+    - Idempotente: seguro para rodar múltiplas vezes
+
+  setup_real.sh  (raiz do workspace)    ← OBSOLETO (versão 1.0)
+    - Faz apenas bun install + build do renderer
+    - NÃO aplica o patch do normalizeNewApiBaseUrl
+    - NÃO verifica env vars
+    - Mantido por referência histórica, mas não usar
+
+================================================================================
+ARQUITETURA TÉCNICA COMPLETA
+================================================================================
+
+  [Browser / Preview Pane]
+       |
+       | HTTP / WebSocket (porta 8081 → externa 80)
+       |
+  [dist-server/server.mjs — Bun + Express]  ← PRÉ-COMPILADO (no repo)
+    *** PATCH APLICADO: normalizeNewApiBaseUrl retorna rootUrl para modelfarm ***
+       |
+       +-- Serve out/renderer/ (React — GERADO pelo setup.sh)
+       +-- REST API (/api/*)
+       +-- WebSocket Bridge (JWT auth)
+       +-- initReplitProviders → lê AI_INTEGRATIONS_* vars → seed providers + MCP
+       +-- AionrsManager → spawn aionrs com OPENAI_BASE_URL sem /v1 extra
+       |
+       | spawn stdin/stdout JSON-RPC
+       |
+  [bin/aionrs — BINÁRIO RUST original]  ← PRÉ-COMPILADO (no repo)
+    → Lê OPENAI_BASE_URL (ex: localhost:1106/modelfarm/openai)
+    → Chama /chat/completions → localhost:1106/modelfarm/openai/chat/completions ✓
+       |
+       +-- [executor-mcp]   [workflow-mcp]   [multiagent-mcp]   [registry-mcp]
+           (mcp-servers/{name}/index.mjs via subprocess Bun)
+
+  [Replit modelfarm proxy — localhost:1106]
+    /modelfarm/openai/chat/completions    → API OpenAI via créditos Replit ✓
+    /modelfarm/openai/v1/chat/completions → REJEITADO (INVALID_ENDPOINT) ✗
+    /modelfarm/anthropic/v1/messages      → API Anthropic via créditos Replit ✓
+    /modelfarm/gemini/...                 → API Gemini via créditos Replit ✓
+    /modelfarm/openrouter/...             → API OpenRouter via créditos Replit ✓
+
+  [SQLite]
+    ~/.aionui-server/aionui/aionrs-temp-<UUID>/aionui.db
+    ← CRIADO automaticamente, UUID muda a cada restart do servidor
+
+================================================================================
+ARQUIVOS CRÍTICOS — O QUE JÁ EXISTE NO REPO VS O QUE PRECISA SER GERADO
+================================================================================
+
+  JÁ EXISTE NO REPOSITÓRIO (não precisa fazer nada):
+    dist-server/server.mjs          — servidor compilado (precisa do patch)
+    dist-server/gemini.js           — módulo Gemini
+    dist-server/skills/             — skills do servidor
+    dist-server/wasm/               — WebAssembly modules
+    bin/aionrs                      — binário Rust (symlink para resources/)
+    mcp-servers/executor/index.mjs  — ferramentas shell/filesystem
+    mcp-servers/workflow/index.mjs  — gerenciamento de workflows
+    mcp-servers/multiagent/index.mjs— consulta a múltiplos modelos
+    mcp-servers/registry/index.mjs  — registro de capacidades
+    mcp-servers/shared/mcpBase.mjs  — base JSON-RPC 2.0 stdio
+    motor8/motor2/fala/aionui/setup.sh  — script de setup v2.0
+    .replit                         — configuração do Replit
+
+  PRECISA SER GERADO PELO SETUP (setup.sh cuida disso):
+    node_modules/   — bun install (~1119 pacotes, ~1-2 min)
+    out/renderer/   — bun run build:renderer:web (~45-60 segundos)
+
+  PATCH NECESSÁRIO (setup.sh cuida disso):
+    dist-server/server.mjs — normalizeNewApiBaseUrl (1 linha adicionada)
+
+  CRIADO AUTOMATICAMENTE NA 1ª EXECUÇÃO DO SERVIDOR:
+    ~/.aionui-server/aionui/aionrs-temp-<UUID>/aionui.db  — banco SQLite
+
+================================================================================
+REFERÊNCIA DE ERROS — O QUE SIGNIFICA CADA UM
+================================================================================
+
+  ERRO: "Endpoint: 'POST /v1/chat/completions' is not supported."
+  CAUSA: Patch do normalizeNewApiBaseUrl NÃO foi aplicado
+  SOLUÇÃO: bash motor8/motor2/fala/aionui/setup.sh (aplica o patch)
+           Depois reiniciar o workflow AionUI
+
+  ERRO: "No AI integration env vars found, skipping provider seed."
+  CAUSA: setupReplitAIIntegrations não foi executado (Passo 4 não feito)
+  SOLUÇÃO: Executar setupReplitAIIntegrations via Replit Agent
+
+  ERRO: "No renderer build found, proxying to Vite dev server"
+  CAUSA: out/renderer/ não existe (build não feito)
+  SOLUÇÃO: bash motor8/motor2/fala/aionui/setup.sh
+
+  ERRO: "pnpm: command not found"
+  CAUSA: Workflows secundários (mockup-sandbox, api-server, aionui-app)
+  IMPACTO: ZERO — não afetam o AionUI principal
+  SOLUÇÃO: Ignorar completamente
+
+  ERRO: "Package libsecret-1 was not found"
+  CAUSA: keytar tentando compilar para Electron
+  IMPACTO: ZERO — capturado pelo try-catch
+  SOLUÇÃO: Ignorar completamente
+
+  ERRO: servidor não responde na porta 8081
+  CAUSA 1: Workflow AionUI não configurado/iniciado → pedir ao agente
+  CAUSA 2: start-dev.sh não encontra o diretório → confirmar clone na raiz
+  CAUSA 3: Env vars não configuradas → servidor sobe mas sem providers
+
+================================================================================
+DIFERENÇA ENTRE VERSÃO 1.0 E 2.0 DESTE GUIA
+================================================================================
+
+  VERSÃO 1.0 (10/mai/2026):
+    - Usava addIntegration("blueprint:javascript_*") — blueprints existiam
+    - Porta: 3000
+    - Sem patch (não era necessário — proxy antigo suportava /v1/chat/completions)
+    - setup_real.sh: só fazia bun install + build
+
+  VERSÃO 2.0 (13/mai/2026):
+    - Blueprints removidos pela Replit → usa setupReplitAIIntegrations()
+    - Proxy mudou para modelfarm (localhost:1106) — não suporta /v1/chat/completions
+    - Patch obrigatório em normalizeNewApiBaseUrl do server.mjs
+    - Porta: 8081 (externa: 80)
+    - setup.sh v2: bun install + build + patch + verificação de env vars
+
+================================================================================
+  FIM DO GUIA v2.0
+================================================================================
