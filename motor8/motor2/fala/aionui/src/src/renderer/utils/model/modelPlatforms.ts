@@ -37,6 +37,8 @@ import MiniMaxLogo from '@/renderer/assets/logos/ai-china/minimax.png';
 import NewApiLogo from '@/renderer/assets/logos/ai-cloud/newapi.svg';
 import NovitaLogo from '@/renderer/assets/logos/ai-cloud/novita.svg';
 import PPIOLogo from '@/renderer/assets/logos/ai-cloud/ppio.svg';
+import GitlawbLogo from '@/renderer/assets/logos/ai-cloud/gitlawb.svg';
+import OpenCodeLogo from '@/renderer/assets/logos/ai-cloud/opencode.svg';
 
 /**
  * 平台类型
@@ -218,6 +220,21 @@ export const MODEL_PLATFORMS: PlatformConfig[] = [
   },
   { name: 'Ctyun', value: 'Ctyun', logo: CtyunLogo, platform: 'custom', baseUrl: 'https://wishub-x1.ctyun.cn/v1' },
   { name: 'StepFun', value: 'StepFun', logo: StepFunLogo, platform: 'custom', baseUrl: 'https://api.stepfun.com/v1' },
+  // Local registry models — defined in modelos-mimo/ and modelos-opencode/
+  {
+    name: 'Gitlawb Opengateway (MiMo)',
+    value: 'Gitlawb-Opengateway',
+    logo: GitlawbLogo,
+    platform: 'custom',
+    baseUrl: 'https://api.gitlawb.com/v1',
+  },
+  {
+    name: 'OpenCode Zen',
+    value: 'OpenCode-Zen',
+    logo: OpenCodeLogo,
+    platform: 'custom',
+    baseUrl: 'https://opencode.ai/zen/v1',
+  },
 ];
 
 /**

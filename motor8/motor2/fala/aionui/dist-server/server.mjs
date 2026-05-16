@@ -576104,6 +576104,16 @@ function initModelBridge() {
       const vertexAIModels = ["gemini-2.5-pro", "gemini-2.5-flash"];
       return { success: true, data: { mode: vertexAIModels } };
     }
+    if (base_url && isGitlawbOpengateAPI(base_url)) {
+      console.log("Using Gitlawb Opengateway (MiMo) model list");
+      const mimoModels = ["mimo-v2.5-pro","mimo-v2-pro","mimo-v2.5","mimo-v2-omni","mimo-v2-flash"];
+      return { success: true, data: { mode: mimoModels } };
+    }
+    if (base_url && isOpenCodeZenAPI(base_url)) {
+      console.log("Using OpenCode Zen model list");
+      const openCodeModels = ["kimi-k2.5-free","glm-5-free","minimax-m2.7-free","gpt-5-nano","nemotron-3-super-free","big-pickle"];
+      return { success: true, data: { mode: openCodeModels } };
+    }
     if (base_url && isMiniMaxAPI(base_url)) {
       console.log("Using MiniMax model list (text models only)");
       const minimaxModels = [
@@ -576761,6 +576771,20 @@ async function testMultipleKeys(baseUrl, apiKeys, protocol, timeout, concurrency
     invalid: results.filter((r7) => !r7.valid).length,
     details: results
   };
+}
+function isGitlawbOpengateAPI(baseUrl) {
+  try {
+    const u = new URL(baseUrl);
+    const h = u.hostname.toLowerCase();
+    return h === 'api.gitlawb.com' || h.endsWith('.gitlawb.com');
+  } catch { return false; }
+}
+function isOpenCodeZenAPI(baseUrl) {
+  try {
+    const u = new URL(baseUrl);
+    const h = u.hostname.toLowerCase();
+    return h === 'opencode.ai' || h.endsWith('.opencode.ai');
+  } catch { return false; }
 }
 function isMiniMaxAPI(baseUrl) {
   try {

@@ -162,6 +162,35 @@ export function initModelBridge(): void {
       return { success: true, data: { mode: vertexAIModels } };
     }
 
+    // Gitlawb Opengateway (MiMo models) — hardcoded model list
+    // OpenAI-compatible API; list pre-defined from local registry (modelos-mimo/)
+    if (base_url && isGitlawbOpengateAPI(base_url)) {
+      console.log('Using Gitlawb Opengateway (MiMo) model list');
+      const mimoModels = [
+        'mimo-v2.5-pro', // Most advanced, best reasoning & complex tasks
+        'mimo-v2-pro',   // Balanced performance
+        'mimo-v2.5',     // Base V2.5 variant
+        'mimo-v2-omni',  // Multimodal capabilities
+        'mimo-v2-flash', // Ultra-fast, low latency
+      ];
+      return { success: true, data: { mode: mimoModels } };
+    }
+
+    // OpenCode Zen (free models) — hardcoded model list
+    // OpenAI-compatible API; list pre-defined from local registry (modelos-opencode/)
+    if (base_url && isOpenCodeZenAPI(base_url)) {
+      console.log('Using OpenCode Zen model list');
+      const openCodeModels = [
+        'kimi-k2.5-free',        // 256K context, best reasoning (Moonshot AI)
+        'glm-5-free',            // 128K context (Zhipu AI)
+        'minimax-m2.7-free',     // 200K context (MiniMax)
+        'gpt-5-nano',            // 128K context (OpenAI)
+        'nemotron-3-super-free', // 204K context (NVIDIA)
+        'big-pickle',            // 128K context (OpenCode)
+      ];
+      return { success: true, data: { mode: openCodeModels } };
+    }
+
     // 如果是 MiniMax 平台，直接返回 MiniMax 支持的模型列表
     // MiniMax does not provide /v1/models endpoint (verified 2026-02), return hardcoded list
     // For MiniMax platform, return the supported model list directly
@@ -1109,6 +1138,38 @@ async function testMultipleKeys(
     invalid: results.filter((r) => !r.valid).length,
     details: results,
   };
+}
+
+/**
+ * 检测是否为 Gitlawb Opengateway API (MiMo models)
+ * Check if it's Gitlawb Opengateway API
+ *
+ * Defined in local registry: modelos-mimo/
+ */
+function isGitlawbOpengateAPI(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    const hostname = url.hostname.toLowerCase();
+    return hostname === 'api.gitlawb.com' || hostname.endsWith('.gitlawb.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 检测是否为 OpenCode Zen API (free models)
+ * Check if it's OpenCode Zen API
+ *
+ * Defined in local registry: modelos-opencode/
+ */
+function isOpenCodeZenAPI(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    const hostname = url.hostname.toLowerCase();
+    return hostname === 'opencode.ai' || hostname.endsWith('.opencode.ai');
+  } catch {
+    return false;
+  }
 }
 
 /**
